@@ -33,11 +33,12 @@ def _make_kernel() -> DatabricksKernel:
 def _notice_calls(kernel: DatabricksKernel) -> list[str]:
     """Return the stderr texts of the FutureWarning notices the kernel sent."""
     send_response: MagicMock = kernel.send_response  # type: ignore[assignment]
-    return [
-        call.args[2]["text"]
-        for call in send_response.call_args_list
-        if call.args[1] == "stream" and "FutureWarning" in call.args[2]["text"]
-    ]
+    notices: list[str] = []
+    for call in send_response.call_args_list:
+        if call.args[1] == "stream" and "FutureWarning" in call.args[2]["text"]:
+            assert call.args[2]["name"] == "stderr"
+            notices.append(call.args[2]["text"])
+    return notices
 
 
 def test_warns_on_python_311(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -83,7 +84,8 @@ def test_warning_is_attributed_to_the_caller(
     with pytest.warns(FutureWarning) as recorded:
         warn_if_python_311()
 
-    assert recorded[0].filename == __file__
+    record = next(r for r in recorded if issubclass(r.category, FutureWarning))
+    assert record.filename == __file__
 
 
 def test_kernel_startup_calls_warning(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -121,6 +123,23 @@ def test_kernel_shows_notice_once_on_python_311(
     notices = _notice_calls(kernel)
     assert len(notices) == 1
     assert "ends in v2.0" in notices[0]
+
+
+def test_silent_cell_neither_shows_nor_clears_the_notice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A silent cell sends no notice and keeps it for the next visible cell."""
+    monkeypatch.setattr(sys, "version_info", PY311)
+    with pytest.warns(FutureWarning):
+        kernel = _make_kernel()
+    kernel._initialize = MagicMock(return_value=False)  # type: ignore[method-assign]
+
+    asyncio.run(kernel.do_execute("1 + 1", True))
+    assert _notice_calls(kernel) == []
+
+    asyncio.run(kernel.do_execute("2 + 2", False))
+    asyncio.run(kernel.do_execute("3 + 3", False))
+    assert len(_notice_calls(kernel)) == 1
 
 
 def test_kernel_shows_no_notice_on_python_312(
