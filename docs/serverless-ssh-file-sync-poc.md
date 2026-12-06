@@ -34,6 +34,12 @@ flowchart LR
     Workspace -->|open / import| Python
 ```
 
+The Databricks CLI v1.28.0 `sync` command uses the Workspace Files API to
+write files; it does not go through the SSH connection. A CLI `sync` run
+therefore does not exercise SSH execution, and its results say nothing about
+running cells over SSH. This PoC covers file visibility only; SSH execution
+is covered by the later acceptance tests.
+
 A CLI `sync` run can test transport behavior but is not sufficient as a safe
 production mirror. The v1.28.0 CLI
 [diff](https://github.com/databricks/cli/blob/v1.28.0/libs/sync/diff.go),
