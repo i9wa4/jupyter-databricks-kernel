@@ -12,6 +12,7 @@ from typing import Any
 from ipykernel.kernelbase import Kernel
 
 from . import __version__
+from ._deprecation import warn_if_python_311
 from .config import Config
 from .executor import DatabricksExecutor
 from .sync import FileSync, SetupError
@@ -39,6 +40,7 @@ class DatabricksKernel(Kernel):
     def __init__(self, **kwargs: Any) -> None:
         """Initialize the Databricks kernel."""
         super().__init__(**kwargs)
+        warn_if_python_311()
         self._kernel_config = Config.load()
         self._session_id = str(uuid.uuid4())[:8]
         self.executor: DatabricksExecutor | None = None
