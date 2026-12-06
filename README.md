@@ -161,6 +161,11 @@ Extraction runs on the cluster driver under `/tmp` by default. Legacy
 Databricks Workspace mount paths such as `/Workspace/...` are not used as a
 fallback and are rejected when configured explicitly.
 
+Before the extraction directory is deleted and recreated, the kernel checks it
+on the driver. If it is a symlink or is owned by a different user, the sync
+fails with an error and deletes nothing. Remove or fix that path on the driver,
+or choose another `sync.workspace_extract_dir`.
+
 By default, files are extracted to
 `/tmp/jupyter_databricks_kernel/<project>-<hash>/` on the cluster driver node,
 where `<project>` is derived from the local project root directory name and

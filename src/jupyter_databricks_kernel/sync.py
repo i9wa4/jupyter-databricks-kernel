@@ -62,6 +62,29 @@ COMMAND_API_BINARY_CHUNK_SIZE = (
     (COMMAND_API_MAX_COMMAND_BYTES - COMMAND_API_COMMAND_HEADROOM_BYTES) // 4
 ) * 3
 
+# Remote code that runs before the extraction directory is deleted and
+# recreated. /tmp is shared and world-writable, so another local user could
+# pre-create the path as a symlink or as their own directory. Refuse to delete
+# anything in either case. Expects `_extract_dir` and `os` to be defined.
+EXTRACT_DIR_GUARD_CODE = """\
+import stat
+
+if os.path.lexists(_extract_dir):
+    _extract_dir_stat = os.lstat(_extract_dir)
+    if stat.S_ISLNK(_extract_dir_stat.st_mode):
+        raise RuntimeError(
+            "Refusing to use extraction directory " + _extract_dir
+            + ": it is a symlink. Nothing was deleted."
+        )
+    if _extract_dir_stat.st_uid != os.getuid():
+        raise RuntimeError(
+            "Refusing to use extraction directory " + _extract_dir
+            + ": it is owned by uid " + str(_extract_dir_stat.st_uid)
+            + ", not the current user (uid " + str(os.getuid()) + ")."
+            + " Nothing was deleted."
+        )
+"""
+
 
 def get_cache_dir() -> Path:
     """Get XDG-compliant cache directory path.
@@ -1312,6 +1335,7 @@ import shutil
 _extract_dir = "{workspace_extract_dir}"
 _cluster_zip_path = "{cluster_zip_path}"
 
+{EXTRACT_DIR_GUARD_CODE}
 if os.path.exists(_extract_dir):
     shutil.rmtree(_extract_dir)
 os.makedirs(_extract_dir, mode=0o700, exist_ok=True)
@@ -1369,6 +1393,7 @@ import shutil
 _extract_dir = "{workspace_extract_dir}"
 _cluster_zip_path = "{cluster_zip_path}"
 
+{EXTRACT_DIR_GUARD_CODE}
 if os.path.exists(_extract_dir):
     shutil.rmtree(_extract_dir)
 os.makedirs(_extract_dir, mode=0o700, exist_ok=True)
