@@ -75,9 +75,15 @@ COMMAND_API_BINARY_CHUNK_SIZE = (
 #   sticky directory such as /tmp is also accepted (others cannot rename or
 #   delete entries there).
 # _jdk_check_leaf: the extraction directory must be a real directory owned by
-#   the current user; with strict=True it must also have no group or other
-#   permissions (the kernel creates it with mode 0o700).
-EXTRACT_DIR_HELPERS_CODE = """\
+#   the current user and must hold the marker file the kernel creates right
+#   after it makes the directory, so a directory the kernel did not create
+#   (/home/<user>, /opt/app, ...) is never deleted; with strict=True it must
+#   also have no group or other permissions (the kernel creates it with mode
+#   0o700). marked=False skips the marker check, for the moment between
+#   creating the directory and creating the marker.
+EXTRACT_DIR_MARKER = ".jupyter_databricks_kernel"
+
+EXTRACT_DIR_HELPERS_CODE = f"""\
 def _jdk_check_parent(path):
     import stat
 
@@ -100,7 +106,7 @@ def _jdk_check_parent(path):
         )
 
 
-def _jdk_check_leaf(path, strict):
+def _jdk_check_leaf(path, strict, marked=True):
     import stat
 
     # The non-strict check runs before the old directory is deleted; the
@@ -129,6 +135,17 @@ def _jdk_check_leaf(path, strict):
             + ": it is accessible by group or others (mode "
             + oct(st.st_mode & 0o7777) + ")." + tail
         )
+    if marked:
+        marker = path + "/{EXTRACT_DIR_MARKER}"
+        mst = os.lstat(marker) if os.path.lexists(marker) else None
+        if mst is None or not stat.S_ISREG(mst.st_mode) or mst.st_uid != os.getuid():
+            raise RuntimeError(
+                "Refusing to use extraction directory " + path
+                + ": it has no {EXTRACT_DIR_MARKER} marker file created by"
+                + " this kernel, so it may hold other data." + tail
+                + " Remove or rename it yourself, or set"
+                + " sync.workspace_extract_dir to a new dedicated directory."
+            )
 """
 
 
@@ -1368,12 +1385,12 @@ print(target_dir)
             if is_workspace_mount_path(workspace_extract_dir):
                 raise ValueError(
                     "workspace_extract_dir must not use /Workspace. "
-                    "Use the default /tmp/jupyter_databricks_kernel/"
+                    "Use the default /tmp/jupyter_databricks_kernel-<uid>/"
                     "<project>-<hash>/ extraction path or another driver-local path."
                 )
             # Use custom path directly without fallback
             return self._build_setup_steps(
-                workspace_extract_dir, cluster_zip_path, copy_zip=True
+                repr(workspace_extract_dir), cluster_zip_path, copy_zip=True
             )
 
         from pathlib import Path
@@ -1381,13 +1398,14 @@ print(target_dir)
         project_root = self.config.base_path if self.config.base_path else Path.cwd()
         project = self._sanitize_path_component(project_root.name)
         project_hash = get_project_hash(project_root)
-        workspace_extract_dir = (
-            f"/tmp/jupyter_databricks_kernel/{project}-{project_hash}"
+        # The uid is read on the driver, so each user gets a private parent
+        # and one user's directory cannot block another user's kernel.
+        dir_expr = (
+            '"/tmp/jupyter_databricks_kernel-" + str(os.getuid()) + "/" + '
+            + repr(f"{project}-{project_hash}")
         )
 
-        return self._build_setup_steps(
-            workspace_extract_dir, cluster_zip_path, copy_zip=False
-        )
+        return self._build_setup_steps(dir_expr, cluster_zip_path, copy_zip=False)
 
     @staticmethod
     def _normalize_extract_dir(path: str) -> str:
@@ -1398,7 +1416,7 @@ print(target_dir)
 
         Raises:
             ValueError: If the path has control characters, is not absolute,
-                has a ``..`` component, or names the root directory.
+                has a ``..`` component, or is ``/`` or a top-level directory.
         """
         if any(ord(char) < 32 or ord(char) == 127 for char in path):
             raise ValueError(
@@ -1411,15 +1429,17 @@ print(target_dir)
             raise ValueError("workspace_extract_dir must not contain '..' components.")
         # posixpath keeps a leading "//", but Linux treats it as "/".
         normalized = "/" + posixpath.normpath(path).lstrip("/")
-        if normalized == "/":
+        if len(normalized.split("/")) < 3:
             raise ValueError(
-                "workspace_extract_dir must be a dedicated directory, not '/'."
+                "workspace_extract_dir must be a dedicated directory at least "
+                "two levels deep (for example /tmp/my_extract), not '/' or a "
+                "top-level directory such as /tmp, /usr or /home."
             )
         return normalized
 
     @staticmethod
     def _build_setup_steps(
-        extract_dir: str, cluster_zip_path: str, *, copy_zip: bool
+        dir_expr: str, cluster_zip_path: str, *, copy_zip: bool
     ) -> list[tuple[str, str]]:
         """Build the remote setup steps for an extraction directory.
 
@@ -1429,12 +1449,14 @@ print(target_dir)
         between steps is refused.
 
         Args:
-            extract_dir: Normalized driver-local extraction directory.
+            dir_expr: Python expression for the driver-local extraction
+                directory: ``repr()`` of a normalized path, or the default
+                expression that adds the driver's uid.
             cluster_zip_path: The cluster path where the zip was uploaded.
             copy_zip: Copy the zip into the extraction directory first (the
                 custom-directory flow) instead of extracting it in place.
         """
-        dir_literal = repr(extract_dir)
+        dir_literal = dir_expr
         zip_literal = repr(cluster_zip_path)
         helpers = EXTRACT_DIR_HELPERS_CODE
         drop_helpers = "del _jdk_check_parent, _jdk_check_leaf"
@@ -1460,6 +1482,14 @@ if os.path.lexists(_extract_dir):
     _jdk_check_leaf(_extract_dir, False)
     shutil.rmtree(_extract_dir)
 os.mkdir(_extract_dir, 0o700)
+_jdk_check_leaf(_extract_dir, True, False)
+os.close(
+    os.open(
+        _extract_dir + "/{EXTRACT_DIR_MARKER}",
+        os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW,
+        0o600,
+    )
+)
 _jdk_check_leaf(_extract_dir, True)
 {drop_helpers}
 del _jdk_parent

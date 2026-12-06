@@ -167,31 +167,38 @@ again at the start of every later setup step. The sync fails with an error and
 deletes nothing if:
 
 - the extraction directory is a symlink, is not a directory, or is owned by a
-  different user, or
+  different user,
+- the extraction directory has no `.jupyter_databricks_kernel` marker file.
+  The kernel creates that file right after it creates the directory, and only a
+  directory that holds it is ever deleted and recreated, or
 - its direct parent directory is a symlink, is owned by a user other than you
   or root, or is writable by group or others. A root-owned sticky directory
   such as `/tmp` is accepted.
 
 A missing parent is created with mode `0700`, and the extraction directory is
-created with mode `0700` and checked again. Only the extraction directory and
-its direct parent are checked, not higher ancestors. The checks compare user
-IDs on the driver, so they cannot tell users apart where every process runs as
-`root`. If a refusal names a leftover path owned by another user ID, set a
-different `sync.workspace_extract_dir`: a non-root user cannot remove another
-user's entry under a sticky directory such as `/tmp`.
+created with mode `0700`, marked and checked again. Only the extraction
+directory and its direct parent are checked, not higher ancestors. The checks
+compare user IDs on the driver, so they cannot tell users apart where every
+process runs as `root`. If a refusal names a leftover path owned by another
+user ID, set a different `sync.workspace_extract_dir`: a non-root user cannot
+remove another user's entry under a sticky directory such as `/tmp`.
 
 A configured `sync.workspace_extract_dir` must be an absolute path without
-`..` components or control characters, and must not be `/`. It is deleted and
-recreated on every sync, so give it a dedicated directory. The checks above do
-not protect a directory you own: pointing it at one such as `/tmp` or `/usr`
-deletes its contents when everything runs as `root`, as before.
+`..` components or control characters, and at least two levels deep: `/`,
+`/tmp`, `/usr` and `/home` are refused. It is deleted and recreated on every
+sync, so give it a dedicated directory. A directory the kernel did not create,
+such as `/home/<user>`, is refused for lack of the marker and nothing is
+deleted. If the refusal names a directory left by an earlier kernel version
+(it has no marker), remove or rename it yourself, or choose a new directory.
 
 By default, files are extracted to
-`/tmp/jupyter_databricks_kernel/<project>-<hash>/` on the cluster driver node,
-where `<project>` is derived from the local project root directory name and
-`<hash>` is derived from the project root path. This single path works
-uniformly for user accounts and service principals while avoiding collisions
-between different projects with the same directory name.
+`/tmp/jupyter_databricks_kernel-<uid>/<project>-<hash>/` on the cluster driver
+node, where `<uid>` is the user ID of the driver process, `<project>` is
+derived from the local project root directory name and `<hash>` is derived from
+the project root path. The user ID keeps each user's parent directory separate,
+so another user's directory cannot block your kernel. The path works for user
+accounts and service principals and avoids collisions between different
+projects with the same directory name.
 
 Set `sync.compression_level` to choose the ZIP compression level from 0 (fast)
 through 9 (small). If unset, Python's `zipfile` default is used.

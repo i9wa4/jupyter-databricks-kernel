@@ -11,6 +11,7 @@ import os
 import re
 import stat
 import sys
+import types
 import zipfile
 from pathlib import Path
 from typing import Any
@@ -18,7 +19,12 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from jupyter_databricks_kernel.sync import FileSync, SetupError, SyncStats
+from jupyter_databricks_kernel.sync import (
+    EXTRACT_DIR_MARKER,
+    FileSync,
+    SetupError,
+    SyncStats,
+)
 
 MODES = ["default", "custom"]
 
@@ -34,18 +40,27 @@ def setup_steps(
 ) -> list[tuple[str, str]]:
     """Return the setup steps pointed at extract_dir.
 
-    The default mode computes a fixed /tmp path, so it is replaced by
-    extract_dir in the generated code. The custom mode sets the config value.
+    The default mode computes a /tmp path on the driver, so that expression is
+    replaced by extract_dir in the generated code. The custom mode sets the
+    config value.
     """
     if mode == "custom":
         file_sync.config.sync.workspace_extract_dir = str(extract_dir)
         return file_sync.get_setup_steps(zip_path)
 
     steps = file_sync.get_setup_steps(zip_path)
-    match = re.search(r"_extract_dir = (['\"])(.+?)\1", steps[0][1])
+    match = re.search(r"^_extract_dir = (.+)$", steps[0][1], re.MULTILINE)
     assert match is not None
-    default_dir = match.group(2)
-    return [(name, code.replace(default_dir, str(extract_dir))) for name, code in steps]
+    default_expr = match.group(1)
+    return [
+        (name, code.replace(default_expr, repr(str(extract_dir))))
+        for name, code in steps
+    ]
+
+
+def mark(extract_dir: Path) -> None:
+    """Add the marker file the kernel creates in a directory it made."""
+    (extract_dir / EXTRACT_DIR_MARKER).write_text("")
 
 
 def spoof_owner(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
@@ -156,6 +171,7 @@ class TestLeafGuard:
     ) -> None:
         extract_dir = tmp_path / "extract"
         extract_dir.mkdir()
+        mark(extract_dir)
         (extract_dir / "old.txt").write_text("old")
 
         code = setup_steps(mock_file_sync, extract_dir, mode)[0][1]
@@ -362,6 +378,143 @@ class TestStepsRecheck:
         assert "_extract_dir_stat" not in namespace
 
 
+@pytest.mark.parametrize("mode", MODES)
+class TestMarkerRule:
+    """Only a directory the kernel created, shown by its marker, is deleted."""
+
+    def test_directory_without_marker_is_refused_and_kept(
+        self, mock_file_sync: FileSync, tmp_path: Path, mode: str
+    ) -> None:
+        """Like an existing /home/<user> that the user owns."""
+        home = tmp_path / "home" / "me"
+        home.mkdir(parents=True)
+        (home / "notes.txt").write_text("keep")
+        (home / "sub").mkdir()
+
+        code = setup_steps(mock_file_sync, home, mode)[0][1]
+        with pytest.raises(
+            RuntimeError, match=r"no \.jupyter_databricks_kernel marker"
+        ) as exc:
+            run_code(code, {})
+
+        message = str(exc.value)
+        assert "Nothing was deleted" in message
+        assert "sync.workspace_extract_dir" in message
+        assert (home / "notes.txt").read_text() == "keep"
+        assert (home / "sub").is_dir()
+
+    def test_empty_directory_without_marker_is_refused(
+        self, mock_file_sync: FileSync, tmp_path: Path, mode: str
+    ) -> None:
+        extract_dir = tmp_path / "extract"
+        extract_dir.mkdir()
+
+        code = setup_steps(mock_file_sync, extract_dir, mode)[0][1]
+        with pytest.raises(RuntimeError, match="marker"):
+            run_code(code, {})
+
+    def test_marked_directory_is_cleaned_and_marked_again(
+        self, mock_file_sync: FileSync, tmp_path: Path, mode: str
+    ) -> None:
+        extract_dir = tmp_path / "extract"
+        extract_dir.mkdir()
+        mark(extract_dir)
+        (extract_dir / "old.txt").write_text("old")
+
+        code = setup_steps(mock_file_sync, extract_dir, mode)[0][1]
+        run_code(code, {})
+
+        assert not (extract_dir / "old.txt").exists()
+        assert (extract_dir / EXTRACT_DIR_MARKER).is_file()
+
+    def test_fresh_directory_gets_a_private_marker(
+        self, mock_file_sync: FileSync, tmp_path: Path, mode: str
+    ) -> None:
+        extract_dir = tmp_path / "fresh"
+
+        code = setup_steps(mock_file_sync, extract_dir, mode)[0][1]
+        run_code(code, {})
+
+        marker = extract_dir / EXTRACT_DIR_MARKER
+        assert marker.is_file()
+        assert (marker.stat().st_mode & 0o777) == 0o600
+
+    def test_symlinked_marker_is_refused(
+        self, mock_file_sync: FileSync, tmp_path: Path, mode: str
+    ) -> None:
+        extract_dir = tmp_path / "extract"
+        extract_dir.mkdir()
+        (extract_dir / "keep.txt").write_text("keep")
+        other = tmp_path / "other"
+        other.write_text("")
+        (extract_dir / EXTRACT_DIR_MARKER).symlink_to(other)
+
+        code = setup_steps(mock_file_sync, extract_dir, mode)[0][1]
+        with pytest.raises(RuntimeError, match="marker"):
+            run_code(code, {})
+
+        assert (extract_dir / "keep.txt").read_text() == "keep"
+
+    def test_foreign_owned_marker_is_refused(
+        self,
+        mock_file_sync: FileSync,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        mode: str,
+    ) -> None:
+        extract_dir = tmp_path / "extract"
+        extract_dir.mkdir()
+        mark(extract_dir)
+        (extract_dir / "keep.txt").write_text("keep")
+        spoof_owner(monkeypatch, extract_dir / EXTRACT_DIR_MARKER)
+
+        code = setup_steps(mock_file_sync, extract_dir, mode)[0][1]
+        with pytest.raises(RuntimeError, match="marker"):
+            run_code(code, {})
+
+        assert (extract_dir / "keep.txt").read_text() == "keep"
+
+    def test_later_step_refuses_a_directory_that_lost_its_marker(
+        self, mock_file_sync: FileSync, tmp_path: Path, mode: str
+    ) -> None:
+        zip_path = make_zip(tmp_path / "project.zip")
+        extract_dir = tmp_path / "extract"
+        steps = setup_steps(mock_file_sync, extract_dir, mode, str(zip_path))
+        namespace: dict[str, Any] = {}
+        run_code(steps[0][1], namespace)
+        (extract_dir / EXTRACT_DIR_MARKER).unlink()
+
+        with pytest.raises(RuntimeError, match=r"marker.*Nothing was written"):
+            run_code(steps[1][1], namespace)
+
+
+class TestDefaultParentPerUser:
+    """The default parent includes the driver uid, so users do not collide."""
+
+    @staticmethod
+    def _default_dir(file_sync: FileSync, uid: int) -> str:
+        code = file_sync.get_setup_steps("/tmp/p.zip")[0][1]
+        match = re.search(r"^_extract_dir = (.+)$", code, re.MULTILINE)
+        assert match is not None
+        fake_os = types.SimpleNamespace(getuid=lambda: uid)
+        # The expression comes from FileSync itself; this mimics the driver.
+        return eval(match.group(1), {"os": fake_os})  # noqa: S307
+
+    def test_two_uids_get_different_parents(self, mock_file_sync: FileSync) -> None:
+        first = self._default_dir(mock_file_sync, 1001)
+        second = self._default_dir(mock_file_sync, 1002)
+
+        assert first != second
+        assert first.startswith("/tmp/jupyter_databricks_kernel-1001/")
+        assert second.startswith("/tmp/jupyter_databricks_kernel-1002/")
+        assert os.path.dirname(first) != os.path.dirname(second)
+
+    def test_same_uid_and_project_is_stable(self, mock_file_sync: FileSync) -> None:
+        assert self._default_dir(mock_file_sync, 1001) == self._default_dir(
+            mock_file_sync, 1001
+        )
+
+
 class TestPathHandling:
     """Configured paths are embedded safely and validated."""
 
@@ -384,14 +537,27 @@ class TestPathHandling:
         with pytest.raises(ValueError, match="control characters"):
             mock_file_sync.get_setup_steps("/tmp/p.zip")
 
-    @pytest.mark.parametrize("bad_path", ["/", "//", "///"])
-    def test_root_directory_is_rejected(
+    @pytest.mark.parametrize(
+        "bad_path", ["/", "//", "///", "/tmp", "/tmp/", "/usr", "/home", "/./tmp"]
+    )
+    def test_root_and_top_level_directories_are_rejected(
         self, mock_file_sync: FileSync, bad_path: str
     ) -> None:
         mock_file_sync.config.sync.workspace_extract_dir = bad_path
 
-        with pytest.raises(ValueError, match="dedicated directory"):
+        with pytest.raises(ValueError, match="at least two levels deep"):
             mock_file_sync.get_setup_steps("/tmp/p.zip")
+
+    @pytest.mark.parametrize("good_path", ["/tmp/x", "/home/x", "/opt/app"])
+    def test_two_level_directories_pass_validation(
+        self, mock_file_sync: FileSync, good_path: str
+    ) -> None:
+        """Depth alone is not the guard: the marker rule protects /home/x."""
+        mock_file_sync.config.sync.workspace_extract_dir = good_path
+
+        code = mock_file_sync.get_setup_steps("/tmp/p.zip")[0][1]
+
+        assert f"_extract_dir = {good_path!r}" in code
 
     @pytest.mark.parametrize("bad_path", [".", "./", "extract", "rel/dir", "~/x"])
     def test_relative_paths_are_rejected(
