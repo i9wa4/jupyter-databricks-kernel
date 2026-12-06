@@ -13,6 +13,7 @@ import io
 import json
 import logging
 import os
+import posixpath
 import re
 import stat
 import tempfile
@@ -62,26 +63,69 @@ COMMAND_API_BINARY_CHUNK_SIZE = (
     (COMMAND_API_MAX_COMMAND_BYTES - COMMAND_API_COMMAND_HEADROOM_BYTES) // 4
 ) * 3
 
-# Remote code that runs before the extraction directory is deleted and
-# recreated. /tmp is shared and world-writable, so another local user could
-# pre-create the path as a symlink or as their own directory. Refuse to delete
-# anything in either case. Expects `_extract_dir` and `os` to be defined.
-EXTRACT_DIR_GUARD_CODE = """\
-import stat
+# Remote helper code for the setup steps. The driver's /tmp is shared, so
+# another local user could pre-create the extraction directory (or its parent)
+# as a symlink or as their own directory, or swap it between steps, and have
+# the extracted project imported by this kernel. The helpers refuse such paths
+# before anything is deleted or written. Every setup step defines them (the
+# steps share one namespace and delete them again). Expects `os` to be defined.
+#
+# _jdk_check_parent: the direct parent must be a real directory owned by the
+#   current user or root and not writable by group or others. A root-owned
+#   sticky directory such as /tmp is also accepted (others cannot rename or
+#   delete entries there).
+# _jdk_check_leaf: the extraction directory must be a real directory owned by
+#   the current user; with strict=True it must also have no group or other
+#   permissions (the kernel creates it with mode 0o700).
+EXTRACT_DIR_HELPERS_CODE = """\
+def _jdk_check_parent(path):
+    import stat
 
-if os.path.lexists(_extract_dir):
-    _extract_dir_stat = os.lstat(_extract_dir)
-    if stat.S_ISLNK(_extract_dir_stat.st_mode):
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
         raise RuntimeError(
-            "Refusing to use extraction directory " + _extract_dir
+            "Refusing to use parent directory " + path
+            + ": it is not a real directory (symlink or file)."
+            + " Nothing was deleted."
+        )
+    uid = os.getuid()
+    root_sticky = st.st_uid == 0 and bool(st.st_mode & stat.S_ISVTX)
+    if st.st_uid not in (uid, 0) or (st.st_mode & 0o022 and not root_sticky):
+        raise RuntimeError(
+            "Refusing to use parent directory " + path
+            + ": it must be owned by the current user (uid " + str(uid)
+            + ") or root and not be writable by group or others (owner uid "
+            + str(st.st_uid) + ", mode " + oct(st.st_mode & 0o7777) + ")."
+            + " Nothing was deleted."
+        )
+
+
+def _jdk_check_leaf(path, strict):
+    import stat
+
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        raise RuntimeError(
+            "Refusing to use extraction directory " + path
             + ": it is a symlink. Nothing was deleted."
         )
-    if _extract_dir_stat.st_uid != os.getuid():
+    if not stat.S_ISDIR(st.st_mode):
         raise RuntimeError(
-            "Refusing to use extraction directory " + _extract_dir
-            + ": it is owned by uid " + str(_extract_dir_stat.st_uid)
+            "Refusing to use extraction directory " + path
+            + ": it is not a directory. Nothing was deleted."
+        )
+    if st.st_uid != os.getuid():
+        raise RuntimeError(
+            "Refusing to use extraction directory " + path
+            + ": it is owned by uid " + str(st.st_uid)
             + ", not the current user (uid " + str(os.getuid()) + ")."
             + " Nothing was deleted."
+        )
+    if strict and st.st_mode & 0o077:
+        raise RuntimeError(
+            "Refusing to use extraction directory " + path
+            + ": it is accessible by group or others (mode "
+            + oct(st.st_mode & 0o7777) + "). Nothing was deleted."
         )
 """
 
@@ -1323,54 +1367,11 @@ print(target_dir)
                     "<project>-<hash>/ extraction path or another driver-local path."
                 )
             # Use custom path directly without fallback
-            return [
-                (
-                    "Preparing directory",
-                    f'''
-import sys
-import zipfile
-import os
-import shutil
-
-_extract_dir = "{workspace_extract_dir}"
-_cluster_zip_path = "{cluster_zip_path}"
-
-{EXTRACT_DIR_GUARD_CODE}
-if os.path.exists(_extract_dir):
-    shutil.rmtree(_extract_dir)
-os.makedirs(_extract_dir, mode=0o700, exist_ok=True)
-''',
-                ),
-                (
-                    "Copying from cluster",
-                    f'''
-_extract_dir = "{workspace_extract_dir}"
-_cluster_zip_path = "{cluster_zip_path}"
-_local_zip = _extract_dir + "/project.zip"
-shutil.copy(_cluster_zip_path, _local_zip)
-''',
-                ),
-                (
-                    "Extracting files",
-                    f'''
-_extract_dir = "{workspace_extract_dir}"
-_local_zip = _extract_dir + "/project.zip"
-with zipfile.ZipFile(_local_zip, 'r') as zf:
-    zf.extractall(_extract_dir)
-os.remove(_local_zip)
-''',
-                ),
-                (
-                    "Configuring paths",
-                    f'''
-_extract_dir = "{workspace_extract_dir}"
-if _extract_dir not in sys.path:
-    sys.path.insert(0, _extract_dir)
-os.chdir(_extract_dir)
-del _extract_dir, _cluster_zip_path, _local_zip
-''',
-                ),
-            ]
+            return self._build_setup_steps(
+                self._normalize_extract_dir(workspace_extract_dir),
+                cluster_zip_path,
+                copy_zip=True,
+            )
 
         from pathlib import Path
 
@@ -1381,44 +1382,144 @@ del _extract_dir, _cluster_zip_path, _local_zip
             f"/tmp/jupyter_databricks_kernel/{project}-{project_hash}"
         )
 
-        return [
+        return self._build_setup_steps(
+            workspace_extract_dir, cluster_zip_path, copy_zip=False
+        )
+
+    @staticmethod
+    def _normalize_extract_dir(path: str) -> str:
+        """Validate and normalize a configured extraction directory.
+
+        Raises:
+            ValueError: If the path has control characters or names ``/``/``.``.
+        """
+        if any(ord(char) < 32 or ord(char) == 127 for char in path):
+            raise ValueError(
+                "workspace_extract_dir must not contain control characters "
+                "such as newlines."
+            )
+        normalized = posixpath.normpath(path)
+        # POSIX keeps a leading "//" as is, so check for slashes only.
+        if normalized == "." or not normalized.strip("/"):
+            raise ValueError(
+                "workspace_extract_dir must be a dedicated directory, not '/' or '.'."
+            )
+        return normalized
+
+    @staticmethod
+    def _build_setup_steps(
+        extract_dir: str, cluster_zip_path: str, *, copy_zip: bool
+    ) -> list[tuple[str, str]]:
+        """Build the remote setup steps for an extraction directory.
+
+        Paths are embedded with ``repr()`` so quotes, backslashes and other
+        characters cannot break out of the string literal. Every step
+        re-checks the extraction directory before it writes to it, so a swap
+        between steps is refused.
+
+        Args:
+            extract_dir: Normalized driver-local extraction directory.
+            cluster_zip_path: The cluster path where the zip was uploaded.
+            copy_zip: Copy the zip into the extraction directory first (the
+                custom-directory flow) instead of extracting it in place.
+        """
+        dir_literal = repr(extract_dir)
+        zip_literal = repr(cluster_zip_path)
+        helpers = EXTRACT_DIR_HELPERS_CODE
+        drop_helpers = "del _jdk_check_parent, _jdk_check_leaf"
+
+        steps = [
             (
                 "Preparing directory",
-                f'''
+                f"""
 import sys
 import zipfile
 import os
 import shutil
 
-_extract_dir = "{workspace_extract_dir}"
-_cluster_zip_path = "{cluster_zip_path}"
+_extract_dir = {dir_literal}
+_cluster_zip_path = {zip_literal}
 
-{EXTRACT_DIR_GUARD_CODE}
-if os.path.exists(_extract_dir):
+{helpers}
+_jdk_parent = os.path.dirname(os.path.abspath(_extract_dir))
+if not os.path.lexists(_jdk_parent):
+    os.makedirs(_jdk_parent, mode=0o700, exist_ok=True)
+_jdk_check_parent(_jdk_parent)
+if os.path.lexists(_extract_dir):
+    _jdk_check_leaf(_extract_dir, False)
     shutil.rmtree(_extract_dir)
-os.makedirs(_extract_dir, mode=0o700, exist_ok=True)
-''',
-            ),
-            (
-                "Extracting files",
-                f'''
-_extract_dir = "{workspace_extract_dir}"
-_cluster_zip_path = "{cluster_zip_path}"
+os.mkdir(_extract_dir, 0o700)
+_jdk_check_leaf(_extract_dir, True)
+{drop_helpers}
+del _jdk_parent
+""",
+            )
+        ]
+        if copy_zip:
+            steps += [
+                (
+                    "Copying from cluster",
+                    f"""
+_extract_dir = {dir_literal}
+_cluster_zip_path = {zip_literal}
+
+{helpers}
+_jdk_check_leaf(_extract_dir, True)
+{drop_helpers}
+_local_zip = _extract_dir + "/project.zip"
+shutil.copy(_cluster_zip_path, _local_zip)
+""",
+                ),
+                (
+                    "Extracting files",
+                    f"""
+_extract_dir = {dir_literal}
+
+{helpers}
+_jdk_check_leaf(_extract_dir, True)
+{drop_helpers}
+_local_zip = _extract_dir + "/project.zip"
+with zipfile.ZipFile(_local_zip, 'r') as zf:
+    zf.extractall(_extract_dir)
+os.remove(_local_zip)
+""",
+                ),
+            ]
+            leftovers = "_extract_dir, _cluster_zip_path, _local_zip"
+        else:
+            steps.append(
+                (
+                    "Extracting files",
+                    f"""
+_extract_dir = {dir_literal}
+_cluster_zip_path = {zip_literal}
+
+{helpers}
+_jdk_check_leaf(_extract_dir, True)
+{drop_helpers}
 with zipfile.ZipFile(_cluster_zip_path, 'r') as zf:
     zf.extractall(_extract_dir)
-''',
-            ),
+""",
+                )
+            )
+            leftovers = "_extract_dir, _cluster_zip_path"
+        steps.append(
             (
                 "Configuring paths",
-                f'''
-_extract_dir = "{workspace_extract_dir}"
+                f"""
+_extract_dir = {dir_literal}
+
+{helpers}
+_jdk_check_leaf(_extract_dir, True)
+{drop_helpers}
 if _extract_dir not in sys.path:
     sys.path.insert(0, _extract_dir)
 os.chdir(_extract_dir)
-del _extract_dir, _cluster_zip_path
-''',
-            ),
-        ]
+del {leftovers}
+""",
+            )
+        )
+        return steps
 
     def cleanup(self) -> None:
         """Remove the driver-local transfer archive and owned command context."""
