@@ -12,7 +12,7 @@ from typing import Any
 from ipykernel.kernelbase import Kernel
 
 from . import __version__
-from ._deprecation import warn_if_python_311
+from ._deprecation import python_311_message, warn_if_python_311
 from .config import Config
 from .executor import DatabricksExecutor
 from .sync import FileSync, SetupError
@@ -41,6 +41,8 @@ class DatabricksKernel(Kernel):
         """Initialize the Databricks kernel."""
         super().__init__(**kwargs)
         warn_if_python_311()
+        # Shown once in the notebook on the first executed cell (Python 3.11).
+        self._python_311_notice: str | None = python_311_message()
         self._kernel_config = Config.load()
         self._session_id = str(uuid.uuid4())[:8]
         self.executor: DatabricksExecutor | None = None
@@ -442,6 +444,18 @@ class DatabricksKernel(Kernel):
                 "payload": [],
                 "user_expressions": {},
             }
+
+        # Show the Python 3.11 deprecation notice once, on the first cell
+        if self._python_311_notice is not None and not silent:
+            self.send_response(
+                self.iopub_socket,
+                "stream",
+                {
+                    "name": "stderr",
+                    "text": f"FutureWarning: {self._python_311_notice}\n",
+                },
+            )
+            self._python_311_notice = None
 
         # Initialize on first execution
         if not self._initialize():

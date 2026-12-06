@@ -2,26 +2,135 @@
 
 from __future__ import annotations
 
+import asyncio
+import logging
 import sys
 import warnings
+from unittest.mock import MagicMock, patch
 
 import pytest
 
+from jupyter_databricks_kernel import runner
 from jupyter_databricks_kernel._deprecation import warn_if_python_311
+from jupyter_databricks_kernel.kernel import DatabricksKernel
+
+PY311 = (3, 11, 9, "final", 0)
+PY312 = (3, 12, 0, "final", 0)
+PY313 = (3, 13, 0, "final", 0)
+
+
+def _make_kernel() -> DatabricksKernel:
+    """Create a kernel with mocked config and output."""
+    with patch("jupyter_databricks_kernel.kernel.Config") as mock_config_class:
+        mock_config_class.load.return_value = MagicMock()
+        kernel = DatabricksKernel()
+    kernel.iopub_socket = MagicMock()
+    kernel.send_response = MagicMock()
+    kernel.execution_count = 1
+    return kernel
+
+
+def _notice_calls(kernel: DatabricksKernel) -> list[str]:
+    """Return the stderr texts of the FutureWarning notices the kernel sent."""
+    send_response: MagicMock = kernel.send_response  # type: ignore[assignment]
+    return [
+        call.args[2]["text"]
+        for call in send_response.call_args_list
+        if call.args[1] == "stream" and "FutureWarning" in call.args[2]["text"]
+    ]
 
 
 def test_warns_on_python_311(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Python 3.11 triggers a FutureWarning that names v2.0."""
-    monkeypatch.setattr(sys, "version_info", (3, 11, 9, "final", 0))
+    """Python 3.11 triggers a FutureWarning that names v2.0 and Q1 2027."""
+    monkeypatch.setattr(sys, "version_info", PY311)
 
-    with pytest.warns(FutureWarning, match="ends in v2.0"):
+    with pytest.warns(FutureWarning, match=r"v2\.0.*Q1 2027"):
         warn_if_python_311()
 
 
-def test_does_not_warn_on_python_312(monkeypatch: pytest.MonkeyPatch) -> None:
-    """Python 3.12 emits no warning."""
-    monkeypatch.setattr(sys, "version_info", (3, 12, 0, "final", 0))
+@pytest.mark.parametrize("version_info", [PY312, PY313])
+def test_does_not_warn_on_python_312_or_later(
+    monkeypatch: pytest.MonkeyPatch, version_info: tuple[int, int, int, str, int]
+) -> None:
+    """Python 3.12 and 3.13 emit no warning."""
+    monkeypatch.setattr(sys, "version_info", version_info)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         warn_if_python_311()
+
+
+def test_error_filter_does_not_raise_and_logs(
+    monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    """-W error must not crash startup; the message is logged instead."""
+    monkeypatch.setattr(sys, "version_info", PY311)
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        with caplog.at_level(logging.WARNING):
+            warn_if_python_311()
+
+    assert any("ends in v2.0" in record.message for record in caplog.records)
+
+
+def test_warning_is_attributed_to_the_caller(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """stacklevel=2 attributes the warning to the calling module."""
+    monkeypatch.setattr(sys, "version_info", PY311)
+
+    with pytest.warns(FutureWarning) as recorded:
+        warn_if_python_311()
+
+    assert recorded[0].filename == __file__
+
+
+def test_kernel_startup_calls_warning(monkeypatch: pytest.MonkeyPatch) -> None:
+    """DatabricksKernel.__init__ calls warn_if_python_311."""
+    with patch("jupyter_databricks_kernel.kernel.warn_if_python_311") as mock_warn:
+        _make_kernel()
+
+    mock_warn.assert_called_once_with()
+
+
+def test_runner_startup_calls_warning() -> None:
+    """The runner CLI dispatch calls warn_if_python_311 first."""
+    sentinel = RuntimeError("stop after warning")
+    with (
+        patch.object(runner, "warn_if_python_311", side_effect=sentinel) as mock_warn,
+        pytest.raises(RuntimeError, match="stop after warning"),
+    ):
+        runner._cli_dispatch()
+
+    mock_warn.assert_called_once_with()
+
+
+def test_kernel_shows_notice_once_on_python_311(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On 3.11 the first cell shows the notice on stderr; later cells do not."""
+    monkeypatch.setattr(sys, "version_info", PY311)
+    with pytest.warns(FutureWarning):
+        kernel = _make_kernel()
+    kernel._initialize = MagicMock(return_value=False)  # type: ignore[method-assign]
+
+    asyncio.run(kernel.do_execute("1 + 1", False))
+    asyncio.run(kernel.do_execute("2 + 2", False))
+
+    notices = _notice_calls(kernel)
+    assert len(notices) == 1
+    assert "ends in v2.0" in notices[0]
+
+
+def test_kernel_shows_no_notice_on_python_312(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """On 3.12 no notice is shown in the notebook."""
+    monkeypatch.setattr(sys, "version_info", PY312)
+    kernel = _make_kernel()
+    kernel._initialize = MagicMock(return_value=False)  # type: ignore[method-assign]
+
+    asyncio.run(kernel.do_execute("1 + 1", False))
+
+    assert _notice_calls(kernel) == []
