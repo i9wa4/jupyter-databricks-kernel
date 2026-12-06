@@ -103,29 +103,31 @@ def _jdk_check_parent(path):
 def _jdk_check_leaf(path, strict):
     import stat
 
+    # The non-strict check runs before the old directory is deleted; the
+    # strict checks run after it was recreated, so they report a refused write.
+    tail = " Nothing was written to it." if strict else " Nothing was deleted."
     st = os.lstat(path)
     if stat.S_ISLNK(st.st_mode):
         raise RuntimeError(
             "Refusing to use extraction directory " + path
-            + ": it is a symlink. Nothing was deleted."
+            + ": it is a symlink." + tail
         )
     if not stat.S_ISDIR(st.st_mode):
         raise RuntimeError(
             "Refusing to use extraction directory " + path
-            + ": it is not a directory. Nothing was deleted."
+            + ": it is not a directory." + tail
         )
     if st.st_uid != os.getuid():
         raise RuntimeError(
             "Refusing to use extraction directory " + path
             + ": it is owned by uid " + str(st.st_uid)
-            + ", not the current user (uid " + str(os.getuid()) + ")."
-            + " Nothing was deleted."
+            + ", not the current user (uid " + str(os.getuid()) + ")." + tail
         )
     if strict and st.st_mode & 0o077:
         raise RuntimeError(
             "Refusing to use extraction directory " + path
             + ": it is accessible by group or others (mode "
-            + oct(st.st_mode & 0o7777) + "). Nothing was deleted."
+            + oct(st.st_mode & 0o7777) + ")." + tail
         )
 """
 
@@ -1359,7 +1361,10 @@ print(target_dir)
         """
         # Check if custom workspace_extract_dir is configured
         if self.config.sync.workspace_extract_dir:
-            workspace_extract_dir = self.config.sync.workspace_extract_dir
+            workspace_extract_dir = self._normalize_extract_dir(
+                self.config.sync.workspace_extract_dir
+            )
+            # Check the normalized path so "/tmp/./Workspace/x" cannot slip past.
             if is_workspace_mount_path(workspace_extract_dir):
                 raise ValueError(
                     "workspace_extract_dir must not use /Workspace. "
@@ -1368,9 +1373,7 @@ print(target_dir)
                 )
             # Use custom path directly without fallback
             return self._build_setup_steps(
-                self._normalize_extract_dir(workspace_extract_dir),
-                cluster_zip_path,
-                copy_zip=True,
+                workspace_extract_dir, cluster_zip_path, copy_zip=True
             )
 
         from pathlib import Path
@@ -1390,19 +1393,27 @@ print(target_dir)
     def _normalize_extract_dir(path: str) -> str:
         """Validate and normalize a configured extraction directory.
 
+        The path is deleted and recreated on the driver, so it must not depend
+        on the driver's working directory (which changes after setup).
+
         Raises:
-            ValueError: If the path has control characters or names ``/``/``.``.
+            ValueError: If the path has control characters, is not absolute,
+                has a ``..`` component, or names the root directory.
         """
         if any(ord(char) < 32 or ord(char) == 127 for char in path):
             raise ValueError(
                 "workspace_extract_dir must not contain control characters "
                 "such as newlines."
             )
-        normalized = posixpath.normpath(path)
-        # POSIX keeps a leading "//" as is, so check for slashes only.
-        if normalized == "." or not normalized.strip("/"):
+        if not posixpath.isabs(path):
+            raise ValueError("workspace_extract_dir must be an absolute path.")
+        if ".." in path.split("/"):
+            raise ValueError("workspace_extract_dir must not contain '..' components.")
+        # posixpath keeps a leading "//", but Linux treats it as "/".
+        normalized = "/" + posixpath.normpath(path).lstrip("/")
+        if normalized == "/":
             raise ValueError(
-                "workspace_extract_dir must be a dedicated directory, not '/' or '.'."
+                "workspace_extract_dir must be a dedicated directory, not '/'."
             )
         return normalized
 

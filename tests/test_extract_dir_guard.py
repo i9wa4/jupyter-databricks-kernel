@@ -63,6 +63,24 @@ def spoof_owner(monkeypatch: pytest.MonkeyPatch, target: Path) -> None:
     monkeypatch.setattr(os, "lstat", fake_lstat)
 
 
+def spoof_stat(
+    monkeypatch: pytest.MonkeyPatch, target: Path, *, uid: int, mode: int
+) -> None:
+    """Make os.lstat report an owner uid and permission bits for one path."""
+    real_lstat = os.lstat
+
+    def fake_lstat(path: Any, *args: Any, **kwargs: Any) -> os.stat_result:
+        result = real_lstat(path, *args, **kwargs)
+        if os.fspath(path) == os.fspath(target):
+            fields = list(result)
+            fields[stat.ST_UID] = uid
+            fields[stat.ST_MODE] = stat.S_IFDIR | mode
+            return os.stat_result(fields)
+        return result
+
+    monkeypatch.setattr(os, "lstat", fake_lstat)
+
+
 def make_zip(path: Path) -> Path:
     """Create a small project zip."""
     with zipfile.ZipFile(path, "w") as zf:
@@ -180,9 +198,13 @@ class TestLeafGuard:
         monkeypatch.setattr(os, "mkdir", swapping_mkdir)
 
         code = setup_steps(mock_file_sync, extract_dir, mode)[0][1]
-        with pytest.raises(RuntimeError, match="it is a symlink"):
+        # The old directory is already gone here, so the message must not claim
+        # that nothing was deleted.
+        with pytest.raises(RuntimeError, match="it is a symlink") as exc_info:
             run_code(code, {})
 
+        assert "Nothing was written to it" in str(exc_info.value)
+        assert "Nothing was deleted" not in str(exc_info.value)
         assert list(attacker_dir.iterdir()) == []
 
 
@@ -234,6 +256,47 @@ class TestParentGuard:
 
         code = setup_steps(mock_file_sync, parent / "extract", mode)[0][1]
         with pytest.raises(RuntimeError, match="parent directory.*owned by"):
+            run_code(code, {})
+
+        assert (parent / "extract" / "keep.txt").read_text() == "keep"
+
+    @pytest.mark.parametrize("parent_mode", [0o1777, 0o755])
+    def test_root_owned_sticky_or_private_parent_is_accepted(
+        self,
+        mock_file_sync: FileSync,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        mode: str,
+        parent_mode: int,
+    ) -> None:
+        """Like /tmp (root, sticky 1777) or a root-owned 0755 directory."""
+        parent = tmp_path / "root_parent"
+        parent.mkdir()
+        spoof_stat(monkeypatch, parent, uid=0, mode=parent_mode)
+
+        extract_dir = parent / "extract"
+        code = setup_steps(mock_file_sync, extract_dir, mode)[0][1]
+        run_code(code, {})
+
+        assert extract_dir.is_dir()
+
+    @pytest.mark.parametrize("parent_mode", [0o777, 0o775, 0o757])
+    def test_root_owned_writable_non_sticky_parent_is_refused(
+        self,
+        mock_file_sync: FileSync,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        mode: str,
+        parent_mode: int,
+    ) -> None:
+        parent = tmp_path / "root_parent"
+        parent.mkdir()
+        (parent / "extract").mkdir()
+        (parent / "extract" / "keep.txt").write_text("keep")
+        spoof_stat(monkeypatch, parent, uid=0, mode=parent_mode)
+
+        code = setup_steps(mock_file_sync, parent / "extract", mode)[0][1]
+        with pytest.raises(RuntimeError, match="writable by group or others"):
             run_code(code, {})
 
         assert (parent / "extract" / "keep.txt").read_text() == "keep"
@@ -321,14 +384,54 @@ class TestPathHandling:
         with pytest.raises(ValueError, match="control characters"):
             mock_file_sync.get_setup_steps("/tmp/p.zip")
 
-    @pytest.mark.parametrize("bad_path", ["/", "//", ".", "./"])
-    def test_root_and_current_directory_are_rejected(
+    @pytest.mark.parametrize("bad_path", ["/", "//", "///"])
+    def test_root_directory_is_rejected(
         self, mock_file_sync: FileSync, bad_path: str
     ) -> None:
         mock_file_sync.config.sync.workspace_extract_dir = bad_path
 
         with pytest.raises(ValueError, match="dedicated directory"):
             mock_file_sync.get_setup_steps("/tmp/p.zip")
+
+    @pytest.mark.parametrize("bad_path", [".", "./", "extract", "rel/dir", "~/x"])
+    def test_relative_paths_are_rejected(
+        self, mock_file_sync: FileSync, bad_path: str
+    ) -> None:
+        """A relative path would resolve against the driver's changing cwd."""
+        mock_file_sync.config.sync.workspace_extract_dir = bad_path
+
+        with pytest.raises(ValueError, match="absolute path"):
+            mock_file_sync.get_setup_steps("/tmp/p.zip")
+
+    @pytest.mark.parametrize(
+        "bad_path",
+        ["/..", "/tmp/..", "/tmp/a/../b", "/tmp/../Workspace/x", "/tmp/a/.."],
+    )
+    def test_parent_components_are_rejected(
+        self, mock_file_sync: FileSync, bad_path: str
+    ) -> None:
+        mock_file_sync.config.sync.workspace_extract_dir = bad_path
+
+        with pytest.raises(ValueError, match=r"'\.\.' components"):
+            mock_file_sync.get_setup_steps("/tmp/p.zip")
+
+    @pytest.mark.parametrize(
+        "bad_path", ["/Workspace/x", "/./Workspace/x", "//Workspace/x", "/Workspace//x"]
+    )
+    def test_workspace_mount_is_rejected_after_normalization(
+        self, mock_file_sync: FileSync, bad_path: str
+    ) -> None:
+        mock_file_sync.config.sync.workspace_extract_dir = bad_path
+
+        with pytest.raises(ValueError, match="must not use /Workspace"):
+            mock_file_sync.get_setup_steps("/tmp/p.zip")
+
+    def test_dot_components_are_normalized_away(self, mock_file_sync: FileSync) -> None:
+        mock_file_sync.config.sync.workspace_extract_dir = "/tmp/./a//b/"
+
+        code = mock_file_sync.get_setup_steps("/tmp/p.zip")[0][1]
+
+        assert "_extract_dir = '/tmp/a/b'" in code
 
     def test_trailing_slash_is_normalized(
         self, mock_file_sync: FileSync, tmp_path: Path

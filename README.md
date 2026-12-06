@@ -176,9 +176,15 @@ A missing parent is created with mode `0700`, and the extraction directory is
 created with mode `0700` and checked again. Only the extraction directory and
 its direct parent are checked, not higher ancestors. The checks compare user
 IDs on the driver, so they cannot tell users apart where every process runs as
-`root`. If a refusal names a leftover path owned by another user ID, remove it
-on the driver or choose another `sync.workspace_extract_dir`. The configured
-path must not contain control characters or name `/` or `.`.
+`root`. If a refusal names a leftover path owned by another user ID, set a
+different `sync.workspace_extract_dir`: a non-root user cannot remove another
+user's entry under a sticky directory such as `/tmp`.
+
+A configured `sync.workspace_extract_dir` must be an absolute path without
+`..` components or control characters, and must not be `/`. It is deleted and
+recreated on every sync, so give it a dedicated directory. The checks above do
+not protect a directory you own: pointing it at one such as `/tmp` or `/usr`
+deletes its contents when everything runs as `root`, as before.
 
 By default, files are extracted to
 `/tmp/jupyter_databricks_kernel/<project>-<hash>/` on the cluster driver node,
