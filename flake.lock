@@ -42,11 +42,11 @@
         ]
       },
       "locked": {
-        "lastModified": 1795631811,
+        "lastModified": 1795742716,
         "narHash": "sha256-ddfB/7u6gJk6VjxNOZit/MZssPhnFzC8BI5lfp6TuIk=",
         "owner": "cachix",
         "repo": "git-hooks.nix",
-        "rev": "233898777a60bfdd6a76ca599e714ecc6cd9b2f3",
+        "rev": "26f3f17f0d64137a569aa30ad953a59ab6662be2",
         "type": "github"
       },
       "original": {
