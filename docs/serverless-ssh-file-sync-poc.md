@@ -184,3 +184,31 @@ path. Advance the manifest only after remote readback. Fixture cleanup is
 limited to PoC-owned `a.py`, `b.txt`, `c.py`, `d.py`, `stale.txt`, and exact
 fixture-created cache entries; verify the sentinel again and leave the
 destination and its parent in place.
+
+## Local contract harness
+
+`serverless_poc.py` is a transport-injected, local-only implementation of the
+sync-before-dispatch gate. It freezes selected bytes using the existing file
+selection and size rules, reconciles owned files, verifies inventory and byte
+readback, and submits each cell once to an injected persistent Python session.
+The session must expose its identity, session ID, working directory, and import
+root. A sync or identity failure blocks dispatch; a lost response after dispatch
+marks the session `UNKNOWN` and blocks later cells. Run its in-memory fixture
+with `uv run pytest tests/test_serverless_poc.py`.
+
+This harness has no Databricks Workspace Files or CLI SSH adapter and is not
+selected by the Jupyter kernel. Its ownership manifest and retry journal are
+in memory, so they do not survive a local process restart. The local tests do
+not establish remote file visibility, SSH transport, outputs, interrupt,
+restart, or live serverless behavior. Those remain subject to the live-run gate
+and backend acceptance tests above.
+
+An adapter must enforce relative-path mapping inside the dedicated Workspace
+root and verify that uploaded `.py` files remain files rather than being
+converted to notebooks. It must verify module origins inside the remote root.
+The current credential scan catches only obvious candidates; it is not a
+general secret detector. The fixture rejects symlinks anywhere in the source
+tree, including excluded directories. It prevents overwriting a newly created
+file that appears after the inventory check, but an owned overwrite or delete
+can still race another writer between readback and mutation. A production
+adapter needs conditional writes or a stricter ownership protocol.
