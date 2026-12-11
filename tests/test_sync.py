@@ -1624,7 +1624,7 @@ class TestGetSetupSteps:
     """Tests for FileSync.get_setup_steps() method."""
 
     def test_default_tmp_path(self, mock_file_sync: FileSync) -> None:
-        """Test that single /tmp/jupyter_databricks_kernel/<project>/ path is used."""
+        """Test that single /tmp/jupyter_databricks_kernel-<uid>/<project>/ is used."""
         cluster_zip_path = "/tmp/test/project.zip"
         steps = mock_file_sync.get_setup_steps(cluster_zip_path)
 
@@ -1636,7 +1636,7 @@ class TestGetSetupSteps:
 
         # Check single path — no fallback logic
         prepare_code = steps[0][1]
-        assert "/tmp/jupyter_databricks_kernel/" in prepare_code
+        assert "/tmp/jupyter_databricks_kernel-" in prepare_code
         assert "_primary_dir" not in prepare_code
         assert "_fallback_dir" not in prepare_code
         assert "/Workspace/Users/" not in prepare_code
@@ -1681,8 +1681,8 @@ class TestGetSetupSteps:
         prepare_code = steps[0][1]
         # Session ID must NOT appear in default path — path is project-scoped
         assert "test-session-id" not in prepare_code
-        # Path must be under /tmp/jupyter_databricks_kernel/
-        assert "/tmp/jupyter_databricks_kernel/" in prepare_code
+        # Path must be under /tmp/jupyter_databricks_kernel-<uid>/
+        assert "/tmp/jupyter_databricks_kernel-" in prepare_code
 
     def test_default_path_includes_project_hash(
         self, mock_config: MagicMock, tmp_path: Path
@@ -1696,10 +1696,8 @@ class TestGetSetupSteps:
         steps = file_sync.get_setup_steps("/tmp/test/project.zip")
 
         prepare_code = steps[0][1]
-        expected_path = (
-            f"/tmp/jupyter_databricks_kernel/project-{get_project_hash(project_root)}"
-        )
-        assert expected_path in prepare_code
+        assert "/tmp/jupyter_databricks_kernel-" in prepare_code
+        assert f"'project-{get_project_hash(project_root)}'" in prepare_code
 
     def test_same_project_names_get_distinct_default_paths(
         self, mock_config: MagicMock, tmp_path: Path
