@@ -11,6 +11,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Literal, cast
 
+from ._deprecation import warn_if_python_311
 from .sync import FileSync
 
 if TYPE_CHECKING:
@@ -351,6 +352,7 @@ def _cli_dispatch(default_format: RunFormat | None = None) -> None:
     from .config import Config
     from .executor import DatabricksExecutor, ExecutionResult
 
+    warn_if_python_311()
     configure_cli_logging()
 
     parser = argparse.ArgumentParser()
