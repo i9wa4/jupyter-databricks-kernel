@@ -8,6 +8,19 @@ page exists. The REST API reference pages are official Databricks API
 references; they are used for API details that do not have AWS-scoped reference
 URLs.
 
+## SSH tunnel follow-up (December 2026)
+
+Databricks now documents SSH access to serverless compute.
+[Issue #388](https://github.com/i9wa4/jupyter-databricks-kernel/issues/388)
+proposes a separate stateful SSH bridge, while
+[issue #374](https://github.com/i9wa4/jupyter-databricks-kernel/issues/374)
+explores a remote `ipykernel`. The
+[file-sync PoC design](serverless-ssh-file-sync-poc.md) defines their first
+shared gate: local changes must be visible in the next serverless cell without
+deleting unowned remote files. Neither SSH approach has been implemented or
+verified here; the recommendation below describes the existing Command
+Execution and Jobs API surfaces.
+
 ## Recommendation
 
 Do not replace the current classic all-purpose cluster backend with Databricks
