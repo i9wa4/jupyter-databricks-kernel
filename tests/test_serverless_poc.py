@@ -142,6 +142,26 @@ def test_fixture_mirror_and_persistent_state(
     assert len(session.codes) == runner.submissions == 7
 
 
+def test_excluding_owned_file_removes_remote_copy_without_deleting_local(
+    poc: tuple[ServerlessPoC, MemoryWorkspace, MemorySession], tmp_path: Path
+) -> None:
+    runner, workspace, session = poc
+    path = tmp_path / "d.py"
+    content = b"FLAG = 'D0'\n"
+    path.write_bytes(content)
+    runner.execute("pass")
+    assert workspace.files["d.py"] == content
+    assert runner.manifest["d.py"] == content
+
+    runner.selector.config.sync.exclude.append("d.py")
+    runner.selector._pathspec = None
+    runner.execute("pass")
+    assert path.read_bytes() == content
+    assert "d.py" not in workspace.files
+    assert "d.py" not in runner.manifest
+    assert session.codes == ["pass", "pass"]
+
+
 def test_failed_sync_blocks_then_reconciles_one_submission(
     poc: tuple[ServerlessPoC, MemoryWorkspace, MemorySession], tmp_path: Path
 ) -> None:
