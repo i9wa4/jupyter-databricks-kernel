@@ -1099,6 +1099,8 @@ class FileSync:
         on_progress: SyncProgressCallback | None = None,
         executor: DatabricksExecutor | None = None,
         plan: SyncPlan | None = None,
+        *,
+        commit: bool = True,
     ) -> SyncStats:
         """Synchronize files to Databricks cluster.
 
@@ -1126,8 +1128,6 @@ class FileSync:
             plan = self._build_sync_plan(on_progress=on_progress)
         all_files = plan.all_files
         stats = plan.stats
-        computed_hashes = plan.computed_hashes
-        file_cache = self._get_file_cache()
         total_files = len(all_files)
 
         if on_progress:
@@ -1240,15 +1240,8 @@ print(target_dir)
                 on_progress(f"Transferred chunk {i + 1}/{num_chunks}...")
         stats.transfer_duration = time.perf_counter() - transfer_start
 
-        # Remove deleted files from cache
-        stats.deleted_files = len(plan.deleted_files)
-        for rel_path in plan.deleted_files:
-            file_cache.remove(rel_path)
-
-        # Update cache (reuse computed hashes to avoid recomputation)
-        file_cache.update(all_files, computed_hashes)
-        file_cache.save()
-        self._synced = True
+        if commit:
+            self._commit_sync_plan(plan)
 
         # Calculate upload duration and set path. sync_duration remains as a
         # backward-compatible alias for the total duration of the returned
@@ -1286,6 +1279,19 @@ print(target_dir)
         )
 
         return stats
+
+    def _commit_sync_plan(self, plan: SyncPlan) -> None:
+        """Record success only after the caller's required remote work succeeds."""
+        file_cache = self._get_file_cache()
+        # Remove deleted files from cache
+        plan.stats.deleted_files = len(plan.deleted_files)
+        for rel_path in plan.deleted_files:
+            file_cache.remove(rel_path)
+
+        # Update cache (reuse computed hashes to avoid recomputation)
+        file_cache.update(plan.all_files, plan.computed_hashes)
+        file_cache.save()
+        self._synced = True
 
     def get_setup_code(self, cluster_zip_path: str) -> str:
         """Generate setup code to run on the remote cluster.
@@ -1326,7 +1332,9 @@ print(target_dir)
         else:
             initial_context_setup_duration = 0.0
 
-        stats = self.sync(on_progress=on_progress, executor=executor, plan=plan)
+        stats = self.sync(
+            on_progress=on_progress, executor=executor, plan=plan, commit=False
+        )
         if initial_context_setup_duration:
             stats.context_setup_duration += initial_context_setup_duration
             stats.remote_calls += 1
@@ -1345,6 +1353,7 @@ print(target_dir)
                 stats.remote_apply_duration += setup_duration
             if result.status != "ok":
                 raise SetupError(description, result.error)
+        self._commit_sync_plan(plan)
         stats.total_duration = time.perf_counter() - start_time
         stats.sync_duration = stats.total_duration
         logger.info(

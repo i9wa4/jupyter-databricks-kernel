@@ -161,10 +161,11 @@ Extraction runs on the cluster driver under `/tmp` by default. Legacy
 Databricks Workspace mount paths such as `/Workspace/...` are not used as a
 fallback and are rejected when configured explicitly.
 
-The driver's `/tmp` can be shared with other local users, so the kernel checks
-the extraction directory on the driver before it deletes or writes anything, and
-again at the start of every later setup step. The sync fails with an error and
-deletes nothing if:
+The driver's `/tmp` can be shared with other local users. Before deleting or
+writing, the kernel checks the extraction directory and its direct parent on
+the driver. Later setup steps recheck the extraction directory before writing
+to it; they do not recheck its parent. The sync fails with an error and deletes
+nothing if the initial check finds:
 
 - the extraction directory is a symlink, is not a directory, or is owned by a
   different user,
@@ -199,6 +200,9 @@ the project root path. The user ID keeps each user's parent directory separate,
 so another user's directory cannot block your kernel. The path works for user
 accounts and service principals and avoids collisions between different
 projects with the same directory name.
+Kernels running as the same user against the same project root share this
+extraction directory. The marker identifies a kernel-created directory, not a
+particular kernel session, so run those kernels sequentially when they sync.
 
 Set `sync.compression_level` to choose the ZIP compression level from 0 (fast)
 through 9 (small). If unset, Python's `zipfile` default is used.
