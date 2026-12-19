@@ -806,6 +806,7 @@ class TestSyncAndSetup:
             ) as create_plan,
             patch.object(file_sync, "sync", return_value=stats) as sync,
             patch.object(file_sync, "get_setup_steps", return_value=setup_steps),
+            patch.object(file_sync, "_commit_sync_plan"),
             patch(
                 "jupyter_databricks_kernel.sync.time.perf_counter",
                 side_effect=[10.0, 20.0, 20.25, 30.0, 30.5, 40.0],
@@ -815,7 +816,9 @@ class TestSyncAndSetup:
 
         assert result is stats
         create_plan.assert_called_once_with(on_progress=None)
-        sync.assert_called_once_with(on_progress=None, executor=executor, plan=plan)
+        sync.assert_called_once_with(
+            on_progress=None, executor=executor, plan=plan, commit=False
+        )
         executor.create_context.assert_not_called()
         assert executor.execute.call_count == 2
         executor.execute.assert_any_call("extract()", allow_reconnect=False)
@@ -841,6 +844,7 @@ class TestSyncAndSetup:
             patch.object(file_sync, "create_sync_plan", return_value=plan),
             patch.object(file_sync, "sync", return_value=stats),
             patch.object(file_sync, "get_setup_steps", return_value=[]),
+            patch.object(file_sync, "_commit_sync_plan"),
             patch(
                 "jupyter_databricks_kernel.sync.time.perf_counter",
                 side_effect=[5.0, 5.1, 5.4, 6.0],
@@ -876,6 +880,7 @@ class TestSyncAndSetup:
             ),
             patch.object(file_sync, "sync", return_value=stats),
             patch.object(file_sync, "get_setup_steps", return_value=[]),
+            patch.object(file_sync, "_commit_sync_plan"),
             patch(
                 "jupyter_databricks_kernel.sync.time.perf_counter",
                 side_effect=[1.0, 2.0, 3.0, 6.0],
@@ -1003,6 +1008,47 @@ class TestSyncAndSetup:
 
         assert exc_info.value.description == "Extracting files"
         assert exc_info.value.error == "permission denied"
+
+    def test_failed_setup_retries_unchanged_project(
+        self, mock_config: MagicMock, tmp_path: Path
+    ) -> None:
+        """A refused extraction cannot mark the unchanged project as synced."""
+        mock_config.base_path = tmp_path
+        mock_config.sync.source = "."
+        mock_config.sync.exclude = []
+        source_file = tmp_path / "project.py"
+        source_file.write_text("value = 1\n")
+        file_sync = FileSync(mock_config, "retry-session")
+        executor = MagicMock(context_id="context-id")
+        stats = SyncStats(cluster_zip_path="/tmp/project.zip")
+        executor.execute.side_effect = [
+            MagicMock(status="error", error="directory check refused"),
+            MagicMock(status="ok"),
+        ]
+
+        cache_home = tmp_path.parent / f"{tmp_path.name}-retry-cache"
+        with (
+            patch.dict(os.environ, {"XDG_CACHE_HOME": str(cache_home)}),
+            patch.object(file_sync, "sync", return_value=stats) as sync,
+            patch.object(
+                file_sync,
+                "get_setup_steps",
+                return_value=[("Preparing extraction directory", "prepare()")],
+            ),
+        ):
+            with pytest.raises(SetupError, match="directory check refused"):
+                file_sync.sync_and_setup(executor)
+            assert not file_sync._synced
+            assert not file_sync._get_file_cache().cache_path.exists()
+
+            repaired = file_sync.sync_and_setup(executor)
+            assert repaired is stats
+            assert file_sync._synced
+            assert file_sync._get_file_cache().cache_path.exists()
+            assert file_sync.sync_and_setup(executor) is None
+
+        assert sync.call_count == 2
+        assert executor.execute.call_count == 2
 
     def test_cleanup_deletes_uid_fallback_transfer_archive(
         self, file_sync: FileSync
@@ -1624,7 +1670,7 @@ class TestGetSetupSteps:
     """Tests for FileSync.get_setup_steps() method."""
 
     def test_default_tmp_path(self, mock_file_sync: FileSync) -> None:
-        """Test that single /tmp/jupyter_databricks_kernel/<project>/ path is used."""
+        """Test that single /tmp/jupyter_databricks_kernel-<uid>/<project>/ is used."""
         cluster_zip_path = "/tmp/test/project.zip"
         steps = mock_file_sync.get_setup_steps(cluster_zip_path)
 
@@ -1636,7 +1682,7 @@ class TestGetSetupSteps:
 
         # Check single path — no fallback logic
         prepare_code = steps[0][1]
-        assert "/tmp/jupyter_databricks_kernel/" in prepare_code
+        assert "/tmp/jupyter_databricks_kernel-" in prepare_code
         assert "_primary_dir" not in prepare_code
         assert "_fallback_dir" not in prepare_code
         assert "/Workspace/Users/" not in prepare_code
@@ -1681,8 +1727,8 @@ class TestGetSetupSteps:
         prepare_code = steps[0][1]
         # Session ID must NOT appear in default path — path is project-scoped
         assert "test-session-id" not in prepare_code
-        # Path must be under /tmp/jupyter_databricks_kernel/
-        assert "/tmp/jupyter_databricks_kernel/" in prepare_code
+        # Path must be under /tmp/jupyter_databricks_kernel-<uid>/
+        assert "/tmp/jupyter_databricks_kernel-" in prepare_code
 
     def test_default_path_includes_project_hash(
         self, mock_config: MagicMock, tmp_path: Path
@@ -1696,10 +1742,8 @@ class TestGetSetupSteps:
         steps = file_sync.get_setup_steps("/tmp/test/project.zip")
 
         prepare_code = steps[0][1]
-        expected_path = (
-            f"/tmp/jupyter_databricks_kernel/project-{get_project_hash(project_root)}"
-        )
-        assert expected_path in prepare_code
+        assert "/tmp/jupyter_databricks_kernel-" in prepare_code
+        assert f"'project-{get_project_hash(project_root)}'" in prepare_code
 
     def test_same_project_names_get_distinct_default_paths(
         self, mock_config: MagicMock, tmp_path: Path
