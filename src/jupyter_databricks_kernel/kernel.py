@@ -62,6 +62,7 @@ class DatabricksKernel(Kernel):
         self.file_sync: FileSync | None = None
         self._initialized = False
         self._last_cluster_zip_path: str | None = None
+        self._sync_recovery_pending = False
         self._spinner_index = 0
         self._progress_display_id: str | None = None
         self._driver_logs_url: str | None = None
@@ -189,7 +190,7 @@ class DatabricksKernel(Kernel):
             If sync was skipped, returns (True, 0.0, 0).
         """
         if self.file_sync is None or self.executor is None:
-            return True, 0.0, 0
+            return not self._sync_recovery_pending, 0.0, 0
         executor = self.executor
 
         try:
@@ -231,6 +232,7 @@ class DatabricksKernel(Kernel):
                 on_progress=sync_progress,
                 execute_setup=execute_setup,
             )
+            self._sync_recovery_pending = False
             if stats is None:
                 logger.debug("File sync skipped: no changes detected")
                 return True, 0.0, 0
@@ -262,24 +264,34 @@ class DatabricksKernel(Kernel):
                 "stream",
                 {"name": "stderr", "text": f"✗ Sync failed: {e}\n"},
             )
-            # Continue execution even if sync fails
-            return True, 0.0, 0
+            return not self._sync_recovery_pending, 0.0, 0
+        finally:
+            if self._sync_recovery_pending:
+                # Upload can succeed before setup fails. Keep the next sync required.
+                self.file_sync.invalidate_context_setup()
 
-    def _handle_reconnection(self) -> None:
-        """Handle session reconnection.
+    def _handle_reconnection(
+        self, *, defer_setup: bool = False, silent: bool = False
+    ) -> None:
+        """Notify about state loss and restore setup when the outcome is known."""
+        logger.info("Session reconnected")
+        self._sync_info = None
+        if not silent:
+            self.send_response(
+                self.iopub_socket,
+                "stream",
+                {
+                    "name": "stderr",
+                    "text": "Session reconnected. Variables have been reset.\n",
+                },
+            )
 
-        Re-runs the setup code to restore sys.path and notifies the user.
-        """
-        logger.info("Session reconnected, restoring sys.path")
-        # Notify user about reconnection
-        self.send_response(
-            self.iopub_socket,
-            "stream",
-            {
-                "name": "stderr",
-                "text": "Session reconnected. Variables have been reset.\n",
-            },
-        )
+        if defer_setup:
+            self._last_cluster_zip_path = None
+            if self.file_sync is not None:
+                self.file_sync.invalidate_context_setup()
+                self._sync_recovery_pending = True
+            return
 
         # Re-run setup code if we have synced files before
         if self.file_sync and self._last_cluster_zip_path and self.executor:
@@ -458,10 +470,11 @@ class DatabricksKernel(Kernel):
             )
             exec_elapsed = time.time() - exec_start_time
 
-            # Handle reconnection: re-run setup code and notify user
             if result.reconnected:
-                logger.debug("Execution triggered reconnection")
-                self._handle_reconnection()
+                if result.outcome_unknown or result.submission_rejected:
+                    self._handle_reconnection(defer_setup=True, silent=bool(silent))
+                else:
+                    self._handle_reconnection()
 
             logger.debug("Execution completed: status=%s", result.status)
 
@@ -529,13 +542,16 @@ class DatabricksKernel(Kernel):
                 # Handle error
                 error_msg = result.error or "Unknown error"
                 traceback = result.traceback or []
+                ename = (
+                    "UnknownExecution" if result.outcome_unknown else "ExecutionError"
+                )
 
                 if not silent:
                     self.send_response(
                         self.iopub_socket,
                         "error",
                         {
-                            "ename": "ExecutionError",
+                            "ename": ename,
                             "evalue": error_msg,
                             "traceback": traceback,
                         },
@@ -543,7 +559,7 @@ class DatabricksKernel(Kernel):
                 return {
                     "status": "error",
                     "execution_count": self.execution_count,
-                    "ename": "ExecutionError",
+                    "ename": ename,
                     "evalue": error_msg,
                     "traceback": traceback,
                 }
@@ -803,5 +819,6 @@ class DatabricksKernel(Kernel):
 
         self._initialized = False
         self._last_cluster_zip_path = None
+        self._sync_recovery_pending = False
         logger.debug("Kernel shutdown complete")
         return {"status": "ok", "restart": restart}
