@@ -9,9 +9,16 @@ import time
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from datetime import timedelta
+from functools import partial
 from typing import TYPE_CHECKING, Any
 
 from databricks.sdk import WorkspaceClient
+from databricks.sdk.errors import (
+    BadRequest,
+    NotFound,
+    PermissionDenied,
+    Unauthenticated,
+)
 from databricks.sdk.service import compute
 from databricks.sdk.service.compute import ResultType
 
@@ -44,6 +51,14 @@ CONTEXT_ERROR_PATTERN = re.compile(
 )
 
 
+class _ContextRejected(RuntimeError):
+    pass
+
+
+class _CommandOutcomeUnknown(RuntimeError):
+    pass
+
+
 @dataclass
 class ExecutionResult:
     """Result of a command execution."""
@@ -56,6 +71,7 @@ class ExecutionResult:
     images: list[str] | None = None
     table_data: list[list[Any]] | None = None
     table_schema: list[dict[str, Any]] | None = None
+    outcome_unknown: bool = False
 
 
 class DatabricksExecutor:
@@ -243,38 +259,70 @@ class DatabricksExecutor:
                 error="Cluster ID is not configured",
             )
 
+        run = (
+            partial(self._execute_with_polling, code, on_progress, timeout=timeout)
+            if on_progress
+            else partial(self._execute_internal, code, timeout=timeout)
+        )
+        recovering = False
+        reconnected = False
         try:
-            if on_progress:
-                result = self._execute_with_polling(code, on_progress, timeout=timeout)
-            else:
-                result = self._execute_internal(code, timeout=timeout)
-            return result
-        except Exception as e:
-            if allow_reconnect and self._is_context_invalid_error(e):
-                logger.warning("Context invalid, attempting reconnection: %s", e)
-                try:
-                    # Wait before reconnection to avoid hammering the API
-                    time.sleep(RECONNECT_DELAY_SECONDS)
-                    self.reconnect()
-                    if on_progress:
-                        result = self._execute_with_polling(
-                            code, on_progress, timeout=timeout
-                        )
-                    else:
-                        result = self._execute_internal(code, timeout=timeout)
-                    return replace(result, reconnected=True)
-                except Exception as retry_error:
-                    logger.error("Reconnection failed: %s", retry_error)
-                    return ExecutionResult(
-                        status="error",
-                        error=f"Reconnection failed: {retry_error}",
-                    )
-            else:
-                logger.error("Execution failed: %s", e)
+            try:
+                return run()
+            except _ContextRejected:
+                if not allow_reconnect:
+                    raise
+                recovering = True
+                logger.info("Command rejected because the Classic context was invalid")
+                time.sleep(RECONNECT_DELAY_SECONDS)
+                self.reconnect()
+                if self.context_id is None:
+                    raise RuntimeError("Failed to create execution context") from None
+                reconnected = True
+                return replace(run(), reconnected=True)
+        except _CommandOutcomeUnknown as error:
+            message = "Command outcome is unknown. Check its effects before rerunning."
+            if detail := str(error):
+                message = f"{detail}. {message}"
+            if reconnected:
+                message += " The execution context was recreated."
+            logger.warning("%s", message)
+            return ExecutionResult(
+                status="error",
+                error=message,
+                reconnected=reconnected,
+                outcome_unknown=True,
+            )
+        except Exception as error:
+            if recovering:
+                logger.error("Reconnection failed: %s", error)
                 return ExecutionResult(
-                    status="error",
-                    error=str(e),
+                    status="error", error=f"Reconnection failed: {error}"
                 )
+            logger.error("Execution failed: %s", error)
+            return ExecutionResult(status="error", error=str(error))
+
+    def _submit_command(
+        self, client: WorkspaceClient, code: str
+    ) -> compute.Wait[compute.CommandStatusResponse]:
+        try:
+            waiter = client.command_execution.execute(
+                cluster_id=self.config.cluster_id,
+                context_id=self.context_id,
+                language=compute.Language.PYTHON,
+                command=code,
+            )
+        except (BadRequest, NotFound) as error:
+            if self._is_context_invalid_error(error):
+                raise _ContextRejected(str(error)) from error
+            raise
+        except (PermissionDenied, Unauthenticated):
+            raise
+        except Exception as error:
+            raise _CommandOutcomeUnknown from error
+        if not waiter.command_id:
+            raise _CommandOutcomeUnknown
+        return waiter
 
     def _execute_internal(
         self, code: str, timeout: timedelta | None = None
@@ -292,16 +340,11 @@ class DatabricksExecutor:
             Exception: If execution fails due to API errors.
         """
         client = self._ensure_client()
-        waiter = client.command_execution.execute(
-            cluster_id=self.config.cluster_id,
-            context_id=self.context_id,
-            language=compute.Language.PYTHON,
-            command=code,
-        )
+        waiter = self._submit_command(client, code)
         effective_timeout = timeout or COMMAND_EXECUTION_TIMEOUT
         try:
             response = waiter.result(timeout=effective_timeout)
-        except TimeoutError:
+        except TimeoutError as error:
             try:
                 client.command_execution.cancel(
                     cluster_id=self.config.cluster_id,
@@ -310,13 +353,15 @@ class DatabricksExecutor:
                 )
             except Exception:
                 pass
-            raise
+            timeout_seconds = effective_timeout.total_seconds()
+            raise _CommandOutcomeUnknown(
+                f"Command execution timed out after {timeout_seconds}s"
+            ) from error
+        except Exception as error:
+            raise _CommandOutcomeUnknown from error
 
         if response is None:
-            return ExecutionResult(
-                status="error",
-                error="No response from Databricks",
-            )
+            raise _CommandOutcomeUnknown
 
         # Parse the response
         status = str(response.status) if response.status else "unknown"
@@ -394,24 +439,15 @@ class DatabricksExecutor:
 
         Raises:
             Exception: If execution fails due to API errors.
-            TimeoutError: If execution exceeds timeout.
+            _CommandOutcomeUnknown: If an accepted command has no known outcome.
         """
         client = self._ensure_client()
         start_time = time.time()
         timeout_seconds = (timeout or COMMAND_EXECUTION_TIMEOUT).total_seconds()
 
         # Start execution without blocking
-        waiter = client.command_execution.execute(
-            cluster_id=self.config.cluster_id,
-            context_id=self.context_id,
-            language=compute.Language.PYTHON,
-            command=code,
-        )
-
-        # Get command_id from the waiter
+        waiter = self._submit_command(client, code)
         command_id = waiter.command_id
-        if not command_id:
-            raise RuntimeError("Failed to get command_id from execution")
 
         # Poll for status with separate intervals for API and display updates
         last_api_poll = 0.0
@@ -433,7 +469,7 @@ class DatabricksExecutor:
                     )
                 except Exception:
                     pass
-                raise TimeoutError(
+                raise _CommandOutcomeUnknown(
                     f"Command execution timed out after {timeout_seconds}s"
                 )
 
@@ -444,11 +480,16 @@ class DatabricksExecutor:
                 # These are guaranteed non-None by execute() checks
                 assert self.config.cluster_id is not None
                 assert self.context_id is not None
-                response = client.command_execution.command_status(
-                    cluster_id=self.config.cluster_id,
-                    context_id=self.context_id,
-                    command_id=command_id,
-                )
+                try:
+                    response = client.command_execution.command_status(
+                        cluster_id=self.config.cluster_id,
+                        context_id=self.context_id,
+                        command_id=command_id,
+                    )
+                except Exception as error:
+                    raise _CommandOutcomeUnknown from error
+                if response is None:
+                    raise _CommandOutcomeUnknown
                 command_status = (
                     str(response.status.value).upper() if response.status else "UNKNOWN"
                 )

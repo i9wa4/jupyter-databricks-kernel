@@ -6,10 +6,11 @@ import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
+from databricks.sdk.errors import ResourceDoesNotExist
 
-from jupyter_databricks_kernel.executor import ExecutionResult
+from jupyter_databricks_kernel.executor import DatabricksExecutor, ExecutionResult
 from jupyter_databricks_kernel.kernel import DatabricksKernel
-from jupyter_databricks_kernel.sync import SetupError, SyncStats
+from jupyter_databricks_kernel.sync import FileSync, SetupError, SyncStats
 
 
 @pytest.fixture
@@ -652,3 +653,113 @@ class TestDisplayResults:
 
         # No output should be sent
         mock_kernel.send_response.assert_not_called()
+
+
+@pytest.mark.parametrize("silent", [False, True])
+def test_classic_reports_unknown_execution_in_standard_reply(
+    mock_kernel: DatabricksKernel, silent: bool
+) -> None:
+    mock_kernel._initialized = True
+    mock_kernel.executor = MagicMock()
+    mock_kernel.executor.execute.return_value = ExecutionResult(
+        status="error", error="The command may have run", outcome_unknown=True
+    )
+    with patch.object(mock_kernel, "_sync_files", return_value=(True, 0.0, 0)):
+        reply = asyncio.run(mock_kernel.do_execute("counter += 1", silent=silent))
+
+    assert reply["ename"] == "UnknownExecution"
+    errors = [
+        call.args[2]
+        for call in mock_kernel.send_response.call_args_list
+        if call.args[1] == "error"
+    ]
+    assert errors == (
+        []
+        if silent
+        else [
+            {
+                "ename": "UnknownExecution",
+                "evalue": "The command may have run",
+                "traceback": [],
+            }
+        ]
+    )
+
+
+def test_classic_unknown_after_reconnect_restores_setup_without_replaying(
+    mock_kernel: DatabricksKernel,
+) -> None:
+    command = "counter += 1"
+    setup_code = "restore_synced_sys_path()"
+    commands = MagicMock()
+    accepted = MagicMock(command_id="accepted")
+    setup = MagicMock(command_id="setup")
+    setup.result.return_value.results = MagicMock(
+        cause=None, result_type=None, data=None, summary=None
+    )
+    commands.execute.side_effect = [
+        ResourceDoesNotExist("Context not found"),
+        accepted,
+        setup,
+    ]
+    commands.command_status.side_effect = ConnectionError("Poll disconnected")
+    commands.create.return_value.result.return_value.id = "new-context"
+    client = MagicMock(command_execution=commands)
+    config = MagicMock(cluster_id="test-cluster")
+    executor = DatabricksExecutor(config, client=client)
+    executor.context_id = "old-context"
+
+    mock_kernel._initialized = True
+    mock_kernel.executor = executor
+    file_sync = FileSync(config, session_id="test-session")
+    file_sync._synced = True
+    mock_kernel.file_sync = file_sync
+    mock_kernel._last_cluster_zip_path = "/tmp/project.zip"
+    mock_kernel._sync_info = "Previous context sync"
+
+    with (
+        patch.object(executor, "_ensure_cluster_running"),
+        patch("jupyter_databricks_kernel.executor.time.sleep"),
+        patch.object(mock_kernel, "_sync_files", return_value=(True, 0.0, 0)),
+        patch.object(file_sync, "get_setup_code", return_value=setup_code) as get_setup,
+    ):
+        reply = asyncio.run(mock_kernel.do_execute(command, silent=False))
+
+    assert reply["ename"] == "UnknownExecution"
+    assert "The execution context was recreated" in reply["evalue"]
+    assert executor.context_id == "new-context"
+    assert mock_kernel._sync_info is None
+    assert not file_sync._synced
+    get_setup.assert_called_once_with("/tmp/project.zip")
+    commands.destroy.assert_called_once_with(
+        cluster_id="test-cluster", context_id="old-context"
+    )
+    commands.create.assert_called_once()
+    commands.command_status.assert_called_once_with(
+        cluster_id="test-cluster", context_id="new-context", command_id="accepted"
+    )
+    assert [
+        (call.kwargs["context_id"], call.kwargs["command"])
+        for call in commands.execute.call_args_list
+    ] == [
+        ("old-context", command),
+        ("new-context", command),
+        ("new-context", setup_code),
+    ]
+    iopub = [
+        (call.args[1], call.args[2])
+        for call in mock_kernel.send_response.call_args_list
+    ]
+    assert iopub == [
+        (
+            "stream",
+            {
+                "name": "stderr",
+                "text": "Session reconnected. Variables have been reset.\n",
+            },
+        ),
+        (
+            "error",
+            {"ename": "UnknownExecution", "evalue": reply["evalue"], "traceback": []},
+        ),
+    ]

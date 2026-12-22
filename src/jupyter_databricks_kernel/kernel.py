@@ -271,6 +271,7 @@ class DatabricksKernel(Kernel):
         Re-runs the setup code to restore sys.path and notifies the user.
         """
         logger.info("Session reconnected, restoring sys.path")
+        self._sync_info = None
         # Notify user about reconnection
         self.send_response(
             self.iopub_socket,
@@ -461,6 +462,8 @@ class DatabricksKernel(Kernel):
             # Handle reconnection: re-run setup code and notify user
             if result.reconnected:
                 logger.debug("Execution triggered reconnection")
+                if result.outcome_unknown and self.file_sync is not None:
+                    self.file_sync.invalidate_context_setup()
                 self._handle_reconnection()
 
             logger.debug("Execution completed: status=%s", result.status)
@@ -529,13 +532,16 @@ class DatabricksKernel(Kernel):
                 # Handle error
                 error_msg = result.error or "Unknown error"
                 traceback = result.traceback or []
+                ename = (
+                    "UnknownExecution" if result.outcome_unknown else "ExecutionError"
+                )
 
                 if not silent:
                     self.send_response(
                         self.iopub_socket,
                         "error",
                         {
-                            "ename": "ExecutionError",
+                            "ename": ename,
                             "evalue": error_msg,
                             "traceback": traceback,
                         },
@@ -543,7 +549,7 @@ class DatabricksKernel(Kernel):
                 return {
                     "status": "error",
                     "execution_count": self.execution_count,
-                    "ename": "ExecutionError",
+                    "ename": ename,
                     "evalue": error_msg,
                     "traceback": traceback,
                 }
