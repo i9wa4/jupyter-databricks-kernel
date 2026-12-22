@@ -1,0 +1,5 @@
+# The verified sample intentionally re-exports VALUE from metrics.py.
+extend = "../../pyproject.toml"
+
+[lint.extend-per-file-ignores]
+"src/candidate/metrics.py" = ["F401"]
