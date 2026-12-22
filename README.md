@@ -446,3 +446,45 @@ See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup and guidelines.
 ## 11. License
 
 Apache License 2.0
+
+## Serverless SSH kernel
+
+Use Databricks CLI v1.30.0 and an existing workspace OAuth profile in a
+workspace that supports
+[Serverless SSH](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel).
+From your local Jupyter environment, run:
+
+```bash
+python -m jupyter_databricks_kernel.install --serverless-ssh --profile NAME
+```
+
+Confirm the workspace and user in the terminal, then select **Databricks
+Serverless SSH** in Jupyter. The installer saves the profile, workspace and
+principal in an owner-only local preference. The kernel uses that binding
+and checks it again when it opens an SSH connection. If your CLI login is
+missing or expired, sign in from your terminal and rerun setup.
+
+```bash
+databricks auth login --host https://your-workspace-url --profile NAME
+```
+
+Open the notebook from a project directory approved for transfer. The first
+code cell opens the connection and may take a few minutes. Each subsequent
+cell uses the same Python worker and Spark session. The kernel copies selected
+project files with their relative paths and verifies the remote snapshot
+before each cell. Python modules keep their state until reloaded. The
+**Databricks** kernelspec continues to use Classic Command Execution.
+
+Each kernel uses its own named Serverless SSH session. Its first cell can start
+one bootstrap job and incur compute charges. The CLI may retain workspace files
+and key metadata for each name. Shutdown closes this kernel's connection
+and leaves server idle termination to the CLI. The kernel requests a
+one-hour server lifetime and a 30-second shutdown delay after the last
+client disconnects.
+
+This release supports one ordinary notebook shell and one cell at a time.
+Plain Python cells return text, Python errors and printed output. Very large
+output, result representations and tracebacks are truncated. Interactive
+input, IPython magics and rich display are outside this release's scope.
+If a cell is interrupted after possible dispatch, its outcome is unknown.
+Restart the kernel to create a new worker. Cells are never replayed.
