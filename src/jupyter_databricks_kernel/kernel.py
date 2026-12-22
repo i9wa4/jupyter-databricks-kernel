@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
 import os
@@ -116,31 +117,24 @@ class DatabricksKernel(Kernel):
         spinner = SPINNER_CHARS[self._spinner_index % len(SPINNER_CHARS)]
         self._spinner_index += 1
 
-        progress_text = f"{spinner} {message}"
+        self._send_classic_progress(f"{spinner} {message}")
 
-        # Use display_id for in-place updates (same as _send_progress)
-        # Include execution_count to make ID unique per cell execution
-        if not self._progress_display_id:
+    def _send_classic_progress(self, text: str) -> None:
+        update = self._progress_display_id is not None
+        if self._progress_display_id is None:
             self._progress_display_id = f"progress-{self.execution_count}"
-            self.send_response(
-                self.iopub_socket,
-                "display_data",
-                {
-                    "data": {"text/plain": progress_text},
-                    "metadata": {},
-                    "transient": {"display_id": self._progress_display_id},
-                },
-            )
-        else:
-            self.send_response(
-                self.iopub_socket,
-                "update_display_data",
-                {
-                    "data": {"text/plain": progress_text},
-                    "metadata": {},
-                    "transient": {"display_id": self._progress_display_id},
-                },
-            )
+        self._publish_progress(text, self._progress_display_id, update=update)
+
+    def _publish_progress(self, text: str, display_id: str, *, update: bool) -> None:
+        self.send_response(
+            self.iopub_socket,
+            "update_display_data" if update else "display_data",
+            {
+                "data": {"text/plain": text},
+                "metadata": {},
+                "transient": {"display_id": display_id},
+            },
+        )
 
     def _run_with_spinner(
         self,
@@ -354,34 +348,7 @@ class DatabricksKernel(Kernel):
         if self._driver_logs_url:
             lines.append(f"  Driver logs: {self._driver_logs_url}")
 
-        progress_text = "\n".join(lines)
-
-        # Use display_id for in-place updates
-        # First call creates the display, subsequent calls update it
-        # Include execution_count to make ID unique per cell execution
-        if not self._progress_display_id:
-            self._progress_display_id = f"progress-{self.execution_count}"
-            # First display - create it
-            self.send_response(
-                self.iopub_socket,
-                "display_data",
-                {
-                    "data": {"text/plain": progress_text},
-                    "metadata": {},
-                    "transient": {"display_id": self._progress_display_id},
-                },
-            )
-        else:
-            # Update existing display
-            self.send_response(
-                self.iopub_socket,
-                "update_display_data",
-                {
-                    "data": {"text/plain": progress_text},
-                    "metadata": {},
-                    "transient": {"display_id": self._progress_display_id},
-                },
-            )
+        self._send_classic_progress("\n".join(lines))
 
     def _format_time(self, seconds: float) -> str:
         """Format time in seconds to human-readable string.
@@ -604,8 +571,40 @@ class DatabricksKernel(Kernel):
 
     async def _execute_serverless(self, code: str, silent: bool) -> dict[str, Any]:
         assert self._serverless is not None
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        display_id = f"progress-{uuid.uuid4().hex}"
+        timer: asyncio.TimerHandle | None = None
+        stage = ""
+        updates = 0
+        finished = False
+
+        def tick() -> None:
+            nonlocal timer, updates
+            if finished:
+                return
+            spinner = SPINNER_CHARS[updates % len(SPINNER_CHARS)]
+            self._publish_progress(
+                f"{spinner} {stage} | {loop.time() - started:.1f}s",
+                display_id,
+                update=updates > 0,
+            )
+            updates += 1
+            timer = loop.call_later(0.5, tick)
+
+        def show_progress(message: str) -> None:
+            nonlocal stage
+            if finished:
+                return
+            if timer is not None:
+                timer.cancel()
+            stage = message
+            tick()
+
         try:
-            result = await self._serverless.execute(code)
+            result = await self._serverless.execute(
+                code, on_progress=None if silent else show_progress
+            )
         except Exception as error:
             result = {
                 "error": {
@@ -614,6 +613,13 @@ class DatabricksKernel(Kernel):
                     "traceback": [],
                 }
             }
+        finally:
+            finished = True
+            if timer is not None:
+                timer.cancel()
+            if updates:
+                # Only the progress display has been sent so far for this cell.
+                self.send_response(self.iopub_socket, "clear_output", {"wait": False})
         if not silent:
             for name in ("stdout", "stderr"):
                 if result.get(name):
