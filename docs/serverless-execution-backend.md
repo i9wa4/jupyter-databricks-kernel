@@ -10,16 +10,24 @@ URLs.
 
 ## SSH tunnel follow-up (December 2026)
 
-Databricks now documents SSH access to serverless compute.
-[Issue #388](https://github.com/i9wa4/jupyter-databricks-kernel/issues/388)
-proposes a separate stateful SSH bridge, while
-[issue #374](https://github.com/i9wa4/jupyter-databricks-kernel/issues/374)
-explores a remote `ipykernel`. The
-[file-sync PoC design](serverless-ssh-file-sync-poc.md) defines their first
-shared gate: local changes must be visible in the next serverless cell without
-deleting unowned remote files. Neither SSH approach has been implemented or
-verified here; the recommendation below describes the existing Command
-Execution and Jobs API surfaces.
+Version 1.5.0 ships the opt-in **Databricks Serverless SSH** kernelspec from
+[#388](https://github.com/i9wa4/jupyter-databricks-kernel/issues/388). A local
+Jupyter kernel passes cells to a persistent remote Python worker over its SSH
+session. The
+[verified notebook example](../examples/serverless-ssh-file-sync/file-sync.ipynb)
+exercises project file sync, Python state, and a Spark action.
+
+[#374](https://github.com/i9wa4/jupyter-databricks-kernel/issues/374) proposes
+running ipykernel remotely and forwarding the five standard Jupyter channels
+(shell, IOPub, stdin, control, and heartbeat). The
+[public Serverless SSH CLI reference](https://docs.databricks.com/aws/en/dev-tools/cli/reference/ssh-commands)
+and local CLI v1.30.0 help do not document a forwarding interface for those
+channels. The five-channel transport and its kernel lifecycle remain unverified
+on Databricks. The released SSH worker covers remote Python and Spark without
+adding that transport.
+
+The API findings below concern Command Execution and Jobs. Classic remains
+the default.
 
 ## Recommendation
 
@@ -28,12 +36,12 @@ serverless compute.
 
 Serverless compute can complement this project for specific non-interactive
 paths, but it is not a drop-in backend for the current Jupyter kernel contract.
-The current kernel and runner rely on the Databricks Command Execution API,
-which creates a stateful execution context on a configured `cluster_id` and then
-executes sequential Python commands in that context. The official Databricks
-Command Execution API reference documents that it runs commands on running
-Databricks clusters, supports only classic all-purpose clusters, and does not
-support serverless compute.
+The default Classic kernel and runner rely on the Databricks Command Execution
+API, which creates a stateful execution context on a configured `cluster_id` and
+then executes sequential Python commands in that context. The official
+Databricks Command Execution API reference documents that it runs commands on
+running Databricks clusters, supports only classic all-purpose clusters, and
+does not support serverless compute.
 
 Recommended path:
 
@@ -46,10 +54,9 @@ Recommended path:
    Lakeflow Jobs if file staging, dependency configuration, timeout/cancel
    handling, cleanup, and output capture are redesigned for workspace files,
    Unity Catalog volumes, cloud object storage, or Git-backed tasks.
-4. Defer a serverless replacement for interactive notebook execution until
-   Databricks provides a public stateful command/session API for serverless
-   Python execution, or until the project intentionally changes semantics to a
-   Spark Connect style model.
+4. Use the opt-in SSH kernel for interactive Serverless Python and Spark.
+   Reconsider replacing the Classic default when a public stateful command API
+   or an alternative kernel transport can meet the existing user workflows.
 
 ## Current Backend Contract
 
@@ -82,9 +89,9 @@ remote execution context.
 
 ### Command Execution API
 
-The Command Execution API is the only current API surface in this project that
-matches stateful cell-by-cell Python execution. It creates an execution context
-and runs commands inside that context. It is not a serverless API.
+The Classic kernel uses the Command Execution API to create an execution
+context and run stateful Python cells inside it. The API is available on
+Classic all-purpose clusters.
 
 Source:
 <https://docs.databricks.com/api/workspace/commandexecution>
