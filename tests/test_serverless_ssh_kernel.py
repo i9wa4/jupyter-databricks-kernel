@@ -15,7 +15,7 @@ from typing import Any
 
 import nbformat
 import pytest
-from jupyter_client import KernelManager
+from jupyter_client import BlockingKernelClient, KernelManager
 from nbclient import NotebookClient
 
 from jupyter_databricks_kernel import serverless_ssh
@@ -417,16 +417,28 @@ def test_installed_serverless_kernel(project: Project) -> None:
     assert cells[4].outputs[0].data["text/plain"] == "56"
 
 
+def _shell_reply(
+    client: BlockingKernelClient, request: str, msg_type: str, deadline: float
+) -> dict[str, Any]:
+    while (remaining := deadline - time.monotonic()) > 0:
+        reply = client.get_shell_msg(timeout=remaining)
+        if (
+            reply["parent_header"].get("msg_id") == request
+            and reply["msg_type"] == msg_type
+        ):
+            return reply
+    raise AssertionError(f"Timed out waiting for {msg_type} for request {request}")
+
+
 def test_profile_bound_kernel_two_distinct_requests(project: Project) -> None:
     nested = project.root / "src" / "candidate" / "metrics.py"
     nested.parent.mkdir(parents=True)
     nested.write_text("VALUE = 42\n")
 
-    def execute(client: Any, code: str) -> str:
+    def execute(client: BlockingKernelClient, code: str) -> str:
         request = client.execute(code)
         deadline = time.monotonic() + 20
-        reply = client.get_shell_msg(timeout=20)
-        assert reply["parent_header"]["msg_id"] == request
+        reply = _shell_reply(client, request, "execute_reply", deadline)
         assert reply["content"]["status"] == "ok"
         result = None
         while True:
@@ -453,10 +465,12 @@ def test_profile_bound_kernel_two_distinct_requests(project: Project) -> None:
         try:
             client.wait_for_ready(timeout=30)
             assert len(project.events()) == prior_events
+            # Leave an earlier reply queued, as readiness can do on CI.
+            client.kernel_info()
             request = client.kernel_info()
-            reply = client.get_shell_msg(timeout=20)
-            assert reply["parent_header"]["msg_id"] == request
-            assert reply["msg_type"] == "kernel_info_reply"
+            reply = _shell_reply(
+                client, request, "kernel_info_reply", time.monotonic() + 20
+            )
             expected_name = serverless_ssh._connection_name(reply["header"]["session"])
             assert (
                 execute(
@@ -549,10 +563,12 @@ def test_message_interrupt_restart_and_shutdown(project: Project) -> None:
     client.start_channels()
     try:
         client.wait_for_ready(timeout=30)
-        client.execute("import time\nx = 98\ntime.sleep(60)")
+        request = client.execute("import time\nx = 98\ntime.sleep(60)")
         _wait_for_event(project, {"sent": "execute", "id": 2})
         manager.interrupt_kernel()
-        interrupted = client.get_shell_msg(timeout=15)["content"]
+        interrupted = _shell_reply(
+            client, request, "execute_reply", time.monotonic() + 15
+        )["content"]
         assert interrupted["ename"] == "UnknownExecution"
 
         original_worker = next(
@@ -578,8 +594,9 @@ def test_message_interrupt_restart_and_shutdown(project: Project) -> None:
 
         manager.restart_kernel(now=False)
         client.wait_for_ready(timeout=30)
-        client.execute("assert 'x' not in globals()\nspark.probe()[1]")
-        assert client.get_shell_msg(timeout=15)["content"]["status"] == "ok"
+        request = client.execute("assert 'x' not in globals()\nspark.probe()[1]")
+        reply = _shell_reply(client, request, "execute_reply", time.monotonic() + 15)
+        assert reply["content"]["status"] == "ok"
     finally:
         manager.shutdown_kernel(now=False)
         client.stop_channels()
@@ -608,15 +625,16 @@ def test_interrupt_completes_with_open_transport_pipe(
     client.start_channels()
     try:
         client.wait_for_ready(timeout=30)
-        client.execute("x = 98")
+        request = client.execute("x = 98")
         _wait_for_event(project, {"received": kind, "id": len(sends)})
         cli_pid = next(event["cli"] for event in project.events() if "cli" in event)
         manager.interrupt_kernel()
-        reply = client.get_shell_msg(timeout=3)["content"]
-        assert reply["ename"] == error
+        reply = _shell_reply(client, request, "execute_reply", time.monotonic() + 3)
+        assert reply["content"]["ename"] == error
         os.kill(cli_pid, 0)
-        client.execute("raise AssertionError('must not dispatch')")
-        assert client.get_shell_msg(timeout=3)["content"]["ename"] == error
+        request = client.execute("raise AssertionError('must not dispatch')")
+        reply = _shell_reply(client, request, "execute_reply", time.monotonic() + 3)
+        assert reply["content"]["ename"] == error
         deadline = time.monotonic() + 8
         while time.monotonic() < deadline:
             try:
