@@ -143,7 +143,13 @@ def forward_requests():
             while b"\n" in pending:
                 line, pending = pending.split(b"\n", 1)
                 frame = json.loads(line)
-                record(sent=frame["kind"], id=frame["id"])
+                if frame["kind"] == "sync" and os.environ.get("TEST_SYNC_AUDIT"):
+                    record(
+                        sent="sync", id=frame["id"], wire_bytes=len(line) + 1,
+                        file_count=len(frame["files"]) if "files" in frame else None,
+                    )
+                else:
+                    record(sent=frame["kind"], id=frame["id"])
                 if os.environ.get("TEST_BAD_SYNC") == "1" and frame["kind"] == "sync":
                     frame["digest"] = "incorrect"
                     line = json.dumps(frame).encode()
@@ -907,6 +913,119 @@ def test_fresh_identity_gate_blocks_project_data(
     events = project.events()
     assert any("cli" in event for event in events) is starts_cli
     assert not any("sent" in event for event in events)
+
+
+def test_unchanged_sync_verifies_readback_and_repairs_drift(project: Project) -> None:
+    project.env["TEST_SYNC_AUDIT"] = "1"
+    local_file = project.root / "payload.txt"
+    local_file.write_bytes(b"a" * 65536)
+
+    def edit_files(*, cell: Any, cell_index: int) -> None:
+        if cell_index == 4:
+            local_file.rename(project.root / "renamed.txt")
+        elif cell_index == 5:
+            (project.root / "renamed.txt").unlink()
+
+    cells = _notebook(
+        project,
+        "from pathlib import Path\n"
+        "file = Path('payload.txt')\n"
+        "assert file.read_bytes() == b'a' * 65536\n"
+        "file.write_bytes(b'b' * 65536)\n1",
+        "assert file.read_bytes() == b'a' * 65536\nfile.unlink()\n2",
+        "assert file.read_bytes() == b'a' * 65536\n3",
+        "assert file.read_bytes() == b'a' * 65536\n4",
+        "assert not file.exists()\n"
+        "assert Path('renamed.txt').read_bytes() == b'a' * 65536\n5",
+        "assert not Path('renamed.txt').exists()\n6",
+        on_cell_execute=edit_files,
+    )
+
+    assert [cell.outputs[0].data["text/plain"] for cell in cells] == list("123456")
+    sent = [event for event in project.events() if event.get("sent") == "sync"]
+    assert sent[0]["file_count"] > 0
+    assert [event["file_count"] is None for event in sent] == [
+        False,
+        True,
+        False,
+        True,
+        False,
+        True,
+        False,
+        False,
+    ]
+    assert sent[3]["wire_bytes"] < sent[0]["wire_bytes"] // 100
+    assert sent[5]["wire_bytes"] < sent[0]["wire_bytes"] // 100
+    replies = [event["received"] for event in project.events() if "received" in event]
+    assert replies.count("sync_needed") == 2
+
+    restarted = _notebook(
+        project, "assert not __import__('pathlib').Path('payload.txt').exists()\n7"
+    )
+    assert restarted[0].outputs[0].data["text/plain"] == "7"
+    fresh_sync = [e for e in project.events() if e.get("sent") == "sync"][-1]
+    assert fresh_sync["file_count"] is not None
+
+
+@pytest.mark.parametrize(
+    "seed_bytecode", [False, True], ids=["standard", "existing-pyc"]
+)
+def test_synced_module_reload_preserves_worker_state(
+    project: Project, seed_bytecode: bool
+) -> None:
+    module = project.root / "reload_fixture.py"
+    module.write_bytes(b"VALUE = 'old'\n")
+
+    def edit_module(*, cell: Any, cell_index: int) -> None:
+        if cell_index == 1:
+            module.write_bytes(b"VALUE = 'new'\n")
+
+    cells = _notebook(
+        project,
+        "import importlib\nimport importlib.util\nimport os\nimport py_compile\n"
+        "import sys\nfrom pathlib import Path\n"
+        "assert sys.dont_write_bytecode\n"
+        "worker_pid = os.getpid()\n"
+        "state = ['initial']\noriginal_state = state\n"
+        "source = Path('reload_fixture.py')\n"
+        "original_size = source.stat().st_size\n"
+        "stamp = 1_700_000_000\nos.utime(source, (stamp, stamp))\n"
+        "cache = Path(importlib.util.cache_from_source(str(source)))\n"
+        "import reload_fixture\nfrom reload_fixture import VALUE as imported_value\n"
+        "assert reload_fixture.VALUE == imported_value == 'old'\n"
+        "assert not cache.exists()\n"
+        f"if {seed_bytecode!r}:\n"
+        "    py_compile.compile(str(source), doraise=True)\n"
+        "    assert cache.is_file()\n"
+        "    other_cache = cache.with_name('unrelated.pyc')\n"
+        "    other_cache.write_bytes(b'unrelated')\n"
+        "1",
+        "assert os.getpid() == worker_pid == spark.probe()[0]\n"
+        "assert source.read_bytes() == b\"VALUE = 'new'\\n\"\n"
+        # Emulate writes in the same timestamp bucket deterministically.
+        "os.utime(source, (stamp, stamp))\n"
+        "assert source.stat().st_size == original_size\n"
+        "assert int(source.stat().st_mtime) == stamp\n"
+        "assert reload_fixture.VALUE == imported_value == 'old'\n"
+        "assert importlib.reload(reload_fixture) is reload_fixture\n"
+        "assert reload_fixture.VALUE == 'new'\n"
+        "assert imported_value == 'old'\n"
+        "assert not cache.exists()\n"
+        f"if {seed_bytecode!r}:\n"
+        "    assert other_cache.read_bytes() == b'unrelated'\n"
+        "assert state is original_state and state == ['initial']\n"
+        "state.append('next')\n"
+        "2",
+        "assert os.getpid() == worker_pid\n"
+        "assert state is original_state and state == ['initial', 'next']\n"
+        "assert imported_value == 'old' and reload_fixture.VALUE == 'new'\n"
+        "3",
+        on_cell_execute=edit_module,
+    )
+
+    assert [cell.outputs[0].get("data", cell.outputs[0]) for cell in cells] == [
+        {"text/plain": value} for value in "123"
+    ]
 
 
 def test_bad_sync_blocks_cell_before_dispatch(project: Project) -> None:
