@@ -20,7 +20,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from ._serverless_worker import FRAME_LIMIT
+from ._serverless_worker import FRAME_LIMIT, is_table_preview
 from .config import Config
 from .serverless_poc import PoCError, Snapshot, UnknownExecution
 from .serverless_profile import (
@@ -49,6 +49,7 @@ def _connection_name(kernel_session_id: str) -> str:
 @dataclass(eq=False)
 class _Admission:
     on_progress: Callable[[str], None] | None = None
+    include_table: bool = False
     interrupted: bool = False
     finished: bool = False
     started: bool = False
@@ -285,17 +286,23 @@ class ServerlessSSHExecutor:
             if kind == "execute":
                 with self._lifecycle:
                     if response.get("kind") != "not_dispatched":
+                        if payload.get("include_table") is not True:
+                            response.pop("table", None)
                         _validate_result(response)
                     self._unknown = False
                     admission.finished = True
             return response
 
     async def execute(
-        self, code: str, *, on_progress: Callable[[str], None] | None = None
+        self,
+        code: str,
+        *,
+        on_progress: Callable[[str], None] | None = None,
+        include_table: bool = False,
     ) -> dict[str, Any]:
         """Submit one complete cell transaction from any Jupyter shell loop."""
         if on_progress is None:
-            admission = _Admission()
+            admission = _Admission(include_table=include_table)
         else:
             caller_loop = asyncio.get_running_loop()
             caller_context = copy_context()
@@ -310,7 +317,7 @@ class ServerlessSSHExecutor:
                     # The requesting loop can close before the transport finishes.
                     pass
 
-            admission = _Admission(on_progress=notify)
+            admission = _Admission(on_progress=notify, include_table=include_table)
         with self._lifecycle:
             if self._closing:
                 raise PoCError("Serverless SSH session is closed; restart the kernel")
@@ -428,7 +435,13 @@ class ServerlessSSHExecutor:
 
         if admission.on_progress is not None:
             admission.on_progress("Executing cell")
-        result = await self._request(admission, "execute", CELL_TIMEOUT, code=code)
+        result = await self._request(
+            admission,
+            "execute",
+            CELL_TIMEOUT,
+            code=code,
+            include_table=admission.include_table,
+        )
         if result.get("kind") == "not_dispatched":
             raise PoCError(
                 "Serverless SSH could not restore the project before cell dispatch"
@@ -608,6 +621,10 @@ def _validate_result(frame: dict[str, Any]) -> None:
         or ("value" in frame and not isinstance(frame["value"], str))
     ):
         raise ValueError("Invalid SSH cell response")
+    if "table" in frame and (
+        "value" not in frame or not is_table_preview(frame["table"])
+    ):
+        frame.pop("table")
     if "error" in frame:
         error = frame["error"]
         if (
