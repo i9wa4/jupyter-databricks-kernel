@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import html
 import logging
+import os
 import threading
 import time
 import uuid
@@ -14,6 +15,7 @@ from ipykernel.kernelbase import Kernel
 from . import __version__
 from .config import Config
 from .executor import DatabricksExecutor
+from .serverless_ssh import BACKEND_ENV, SERVERLESS_SSH, ServerlessSSHExecutor
 from .sync import FileSync, SetupError
 
 logger = logging.getLogger(__name__)
@@ -39,8 +41,22 @@ class DatabricksKernel(Kernel):
     def __init__(self, **kwargs: Any) -> None:
         """Initialize the Databricks kernel."""
         super().__init__(**kwargs)
-        self._kernel_config = Config.load()
         self._session_id = str(uuid.uuid4())[:8]
+        backend = os.environ.get(BACKEND_ENV, "classic")
+        if backend not in {"classic", SERVERLESS_SSH}:
+            raise ValueError(f"Unsupported kernel backend in {BACKEND_ENV}")
+        self._serverless: ServerlessSSHExecutor | None = None
+        if backend == SERVERLESS_SSH:
+            self._kernel_config = Config.load(load_classic=False)
+            self._serverless = ServerlessSSHExecutor(
+                self._kernel_config,
+                self._session_id,
+                kernel_session_id=self.session.session
+                if self.session is not None
+                else None,
+            )
+        else:
+            self._kernel_config = Config.load()
         self.executor: DatabricksExecutor | None = None
         self.file_sync: FileSync | None = None
         self._initialized = False
@@ -441,6 +457,9 @@ class DatabricksKernel(Kernel):
                 "user_expressions": {},
             }
 
+        if self._serverless is not None:
+            return await self._execute_serverless(str(code), silent)
+
         # Initialize on first execution
         if not self._initialize():
             return {
@@ -583,6 +602,62 @@ class DatabricksKernel(Kernel):
                 "traceback": [error_msg],
             }
 
+    async def _execute_serverless(self, code: str, silent: bool) -> dict[str, Any]:
+        assert self._serverless is not None
+        try:
+            result = await self._serverless.execute(code)
+        except Exception as error:
+            result = {
+                "error": {
+                    "ename": type(error).__name__,
+                    "evalue": str(error),
+                    "traceback": [],
+                }
+            }
+        if not silent:
+            for name in ("stdout", "stderr"):
+                if result.get(name):
+                    self.send_response(
+                        self.iopub_socket,
+                        "stream",
+                        {"name": name, "text": result[name]},
+                    )
+        if "error" in result:
+            if not silent:
+                self.send_response(self.iopub_socket, "error", result["error"])
+            return {
+                "status": "error",
+                "execution_count": self.execution_count,
+                **result["error"],
+            }
+        if not silent and "value" in result:
+            self.send_response(
+                self.iopub_socket,
+                "execute_result",
+                {
+                    "execution_count": self.execution_count,
+                    "data": {"text/plain": result["value"]},
+                    "metadata": {},
+                },
+            )
+        return {
+            "status": "ok",
+            "execution_count": self.execution_count,
+            "payload": [],
+            "user_expressions": {},
+        }
+
+    async def interrupt_request(self, stream: Any, ident: Any, parent: Any) -> None:
+        """Disconnect the Serverless worker for an in-flight interrupt."""
+        if self._serverless is None:
+            await super().interrupt_request(stream, ident, parent)
+            return
+        self._serverless.interrupt()
+        if self.session is not None:
+            self.session.send(
+                stream, "interrupt_reply", {"status": "ok"}, parent, ident=ident
+            )
+
     def _parse_data_url(self, data_url: str) -> tuple[str | None, str | None]:
         """Parse a Data URL into MIME type and base64 data.
 
@@ -653,6 +728,9 @@ class DatabricksKernel(Kernel):
             Shutdown result dictionary.
         """
         logger.info("Shutting down kernel: restart=%s", restart)
+        if self._serverless is not None:
+            await self._serverless.close()
+            return {"status": "ok", "restart": restart}
         if restart:
             # On restart, keep the execution context alive for session continuity
             # Only reset the initialized flag so we can re-initialize on next execute
