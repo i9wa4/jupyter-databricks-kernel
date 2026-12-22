@@ -407,6 +407,28 @@ class TestGenerateHtmlTable:
 class TestProgressDisplay:
     """Tests for progress display functionality."""
 
+    def test_serverless_progress_ignores_late_update(
+        self, mock_kernel: DatabricksKernel
+    ) -> None:
+        import asyncio
+
+        async def execute(code, *, on_progress):
+            on_progress("Executing cell")
+            asyncio.get_running_loop().call_soon(on_progress, "Late update")
+            return {"value": "42"}
+
+        async def check():
+            mock_kernel._serverless = MagicMock()
+            mock_kernel._serverless.execute = execute
+            result = await mock_kernel._execute_serverless("42", silent=False)
+            assert result["status"] == "ok"
+            await asyncio.sleep(0)
+            assert [
+                call.args[1] for call in mock_kernel.send_response.call_args_list
+            ] == ["display_data", "clear_output", "execute_result"]
+
+        asyncio.run(check())
+
     def test_send_progress_marks_active(self, mock_kernel: DatabricksKernel) -> None:
         """Test that _send_progress marks progress as active."""
         assert mock_kernel._progress_display_id is None

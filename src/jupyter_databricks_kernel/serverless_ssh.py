@@ -12,7 +12,9 @@ import signal
 import subprocess
 import threading
 import uuid
+from collections.abc import Callable
 from concurrent.futures import Future
+from contextvars import copy_context
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
@@ -46,6 +48,7 @@ def _connection_name(kernel_session_id: str) -> str:
 
 @dataclass(eq=False)
 class _Admission:
+    on_progress: Callable[[str], None] | None = None
     interrupted: bool = False
     finished: bool = False
     started: bool = False
@@ -287,8 +290,27 @@ class ServerlessSSHExecutor:
                     admission.finished = True
             return response
 
-    async def execute(self, code: str) -> dict[str, Any]:
+    async def execute(
+        self, code: str, *, on_progress: Callable[[str], None] | None = None
+    ) -> dict[str, Any]:
         """Submit one complete cell transaction from any Jupyter shell loop."""
+        if on_progress is None:
+            admission = _Admission()
+        else:
+            caller_loop = asyncio.get_running_loop()
+            caller_context = copy_context()
+            callback = on_progress
+
+            def notify(message: str) -> None:
+                try:
+                    caller_loop.call_soon_threadsafe(
+                        callback, message, context=caller_context
+                    )
+                except RuntimeError:
+                    # The requesting loop can close before the transport finishes.
+                    pass
+
+            admission = _Admission(on_progress=notify)
         with self._lifecycle:
             if self._closing:
                 raise PoCError("Serverless SSH session is closed; restart the kernel")
@@ -301,7 +323,6 @@ class ServerlessSSHExecutor:
                     daemon=True,
                 )
                 self._thread.start()
-            admission = _Admission()
             self._admissions[admission] = None
             future = asyncio.run_coroutine_threadsafe(
                 self._execute(admission, code), self._loop
@@ -394,13 +415,19 @@ class ServerlessSSHExecutor:
         if self._process is None:
             if self._closed:
                 raise EOFError("Serverless SSH startup interrupted")
+            if admission.on_progress is not None:
+                admission.on_progress("Connecting to Serverless")
             await self._start(admission)
+        if admission.on_progress is not None:
+            admission.on_progress("Synchronizing files")
         ack = await self._request(
             admission, "sync", SYNC_TIMEOUT, files=archive, digest=snapshot.snapshot_id
         )
         if ack.get("kind") != "synced" or ack.get("digest") != snapshot.snapshot_id:
             raise PoCError("Serverless SSH sync readback failed before cell dispatch")
 
+        if admission.on_progress is not None:
+            admission.on_progress("Executing cell")
         result = await self._request(admission, "execute", CELL_TIMEOUT, code=code)
         if result.get("kind") == "not_dispatched":
             raise PoCError(

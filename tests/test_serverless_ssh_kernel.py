@@ -430,6 +430,103 @@ def _shell_reply(
     raise AssertionError(f"Timed out waiting for {msg_type} for request {request}")
 
 
+def _cell_iopub(client: BlockingKernelClient, request: str) -> list[dict[str, Any]]:
+    events = []
+    deadline = time.monotonic() + 15
+    while (remaining := deadline - time.monotonic()) > 0:
+        message = client.get_iopub_msg(timeout=remaining)
+        if message["parent_header"].get("msg_id") != request:
+            continue
+        events.append(message)
+        if (
+            message["msg_type"] == "status"
+            and message["content"]["execution_state"] == "idle"
+        ):
+            return events
+    raise AssertionError("Missing matching IOPub idle")
+
+
+def test_serverless_progress_is_ephemeral_and_silent_is_quiet(project: Project) -> None:
+    manager = KernelManager(kernel_name="databricks-serverless-ssh")
+    manager.start_kernel(cwd=str(project.root), env=project.env)
+    client = manager.client()
+    client.start_channels()
+    try:
+        client.wait_for_ready(timeout=15)
+        request = client.execute(
+            "import sys, time\n"
+            "print('out')\n"
+            "print('err', file=sys.stderr)\n"
+            "time.sleep(1.2)\n"
+            "42"
+        )
+        messages = _cell_iopub(client, request)
+        reply = _shell_reply(client, request, "execute_reply", time.monotonic() + 5)
+        assert reply["content"]["status"] == "ok"
+        kinds = [message["msg_type"] for message in messages]
+        assert kinds[:3] == ["status", "execute_input", "display_data"]
+        assert kinds[-5:] == [
+            "clear_output",
+            "stream",
+            "stream",
+            "execute_result",
+            "status",
+        ]
+        progress = messages[2:-5]
+        assert all(
+            message["msg_type"] == "update_display_data" for message in progress[1:]
+        )
+        assert len({m["content"]["transient"]["display_id"] for m in progress}) == 1
+        texts = [m["content"]["data"]["text/plain"] for m in progress]
+        phases = [text.split(" ", 1)[1].rsplit(" | ", 1)[0] for text in texts]
+        assert list(dict.fromkeys(phases)) == [
+            "Connecting to Serverless",
+            "Synchronizing files",
+            "Executing cell",
+        ]
+        first_execution = phases.index("Executing cell")
+        assert phases.count("Executing cell") >= 2
+        elapsed = [float(text.rsplit(" | ", 1)[1][:-1]) for text in texts]
+        assert elapsed == sorted(elapsed)
+        assert elapsed[-1] - elapsed[first_execution] >= 0.4
+        assert [m["content"] for m in messages[-4:-2]] == [
+            {"name": "stdout", "text": "out\n"},
+            {"name": "stderr", "text": "err\n"},
+        ]
+        assert messages[-2]["content"]["data"] == {"text/plain": "42"}
+
+        silent = client.execute("raise ValueError('quiet')", silent=True)
+        assert [m["msg_type"] for m in _cell_iopub(client, silent)] == [
+            "status",
+            "status",
+        ]
+        silent_reply = _shell_reply(
+            client, silent, "execute_reply", time.monotonic() + 5
+        )
+        assert silent_reply["content"]["ename"] == "ValueError"
+        assert silent_reply["content"]["evalue"] == "quiet"
+
+        failure = client.execute("raise ValueError('failure')")
+        failure_messages = _cell_iopub(client, failure)
+        assert [m["msg_type"] for m in failure_messages[-3:]] == [
+            "clear_output",
+            "error",
+            "status",
+        ]
+        fail_reply = _shell_reply(
+            client, failure, "execute_reply", time.monotonic() + 5
+        )
+        assert fail_reply["content"]["ename"] == "ValueError"
+        assert failure_messages[-2]["content"]["evalue"] == "failure"
+        assert (
+            failure_messages[2]["content"]["transient"]["display_id"]
+            != progress[0]["content"]["transient"]["display_id"]
+        )
+    finally:
+        manager.shutdown_kernel(now=False)
+        client.stop_channels()
+
+
 def test_profile_bound_kernel_two_distinct_requests(project: Project) -> None:
     nested = project.root / "src" / "candidate" / "metrics.py"
     nested.parent.mkdir(parents=True)
@@ -570,6 +667,13 @@ def test_message_interrupt_restart_and_shutdown(project: Project) -> None:
             client, request, "execute_reply", time.monotonic() + 15
         )["content"]
         assert interrupted["ename"] == "UnknownExecution"
+        interrupted_iopub = _cell_iopub(client, request)
+        assert [m["msg_type"] for m in interrupted_iopub[-3:]] == [
+            "clear_output",
+            "error",
+            "status",
+        ]
+        assert interrupted_iopub[-2]["content"]["ename"] == "UnknownExecution"
 
         original_worker = next(
             event["worker"] for event in project.events() if "worker" in event
