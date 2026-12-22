@@ -6,7 +6,7 @@ from datetime import timedelta
 from unittest.mock import MagicMock, patch
 
 import pytest
-from databricks.sdk.errors import ResourceDoesNotExist
+from databricks.sdk.errors import BadRequest, ResourceDoesNotExist
 
 from jupyter_databricks_kernel.executor import (
     DatabricksExecutor,
@@ -220,8 +220,17 @@ def test_classic_never_replays_after_acceptance(
     assert "Check its effects" in (result.error or "")
 
 
+@pytest.mark.parametrize(
+    "rejection",
+    [
+        ResourceDoesNotExist("Context not found"),
+        BadRequest("Execution context has expired"),
+        BadRequest("Invalid context ID provided"),
+    ],
+    ids=["missing-context", "expired-context", "invalid-context"],
+)
 def test_classic_retries_explicit_context_rejection(
-    executor: DatabricksExecutor,
+    executor: DatabricksExecutor, rejection: BadRequest | ResourceDoesNotExist
 ) -> None:
     executor.context_id = "old-context"
     commands = MagicMock()
@@ -229,7 +238,7 @@ def test_classic_retries_explicit_context_rejection(
     waiter = commands.execute.return_value
     waiter.command_id = "accepted"
     waiter.result.return_value.results = None
-    commands.execute.side_effect = [ResourceDoesNotExist("Context not found"), waiter]
+    commands.execute.side_effect = [rejection, waiter]
 
     with (
         patch.object(executor, "reconnect") as reconnect,
@@ -288,21 +297,42 @@ def test_classic_timeout_keeps_deadline_and_does_not_replay(
     )
 
 
+@pytest.mark.parametrize(
+    "rejection",
+    [
+        ResourceDoesNotExist("Cluster not found"),
+        BadRequest("Missing required field: context_id"),
+        BadRequest("Could not validate execution context request"),
+        BadRequest("Invalid context ID format"),
+        ResourceDoesNotExist("Resource not found for execution context"),
+        BadRequest("Invalid parameter: 'Context not found' is not a valid value"),
+    ],
+    ids=[
+        "missing-cluster",
+        "missing-field",
+        "generic-400",
+        "invalid-field-format",
+        "generic-404",
+        "quoted-context-status",
+    ],
+)
 def test_classic_preserves_explicit_non_context_rejection(
-    executor: DatabricksExecutor,
+    executor: DatabricksExecutor, rejection: BadRequest | ResourceDoesNotExist
 ) -> None:
     executor.context_id = "test-context"
     commands = MagicMock()
     executor.client = MagicMock(command_execution=commands)
-    commands.execute.side_effect = ResourceDoesNotExist("Cluster not found")
+    commands.execute.side_effect = rejection
 
     result = executor.execute("counter += 1")
 
     assert result.status == "error"
-    assert result.error == "Cluster not found"
+    assert result.error == str(rejection)
     assert not result.outcome_unknown
+    assert not result.reconnected
     commands.execute.assert_called_once()
     commands.create.assert_not_called()
+    commands.destroy.assert_not_called()
 
 
 class TestExecutionResult:

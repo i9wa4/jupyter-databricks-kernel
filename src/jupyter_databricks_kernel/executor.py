@@ -40,13 +40,16 @@ DISPLAY_UPDATE_INTERVAL_SECONDS = 0.1  # Interval between display updates
 # Args: cluster_state, command_status, elapsed_seconds
 ProgressCallback = Callable[[str, str, float], None]
 
-# Pre-compiled pattern for context error detection
-# Matches errors that specifically relate to execution context invalidation
+# A submit can be retried only when the provider explicitly rejects the context.
+_CONTEXT_REFERENCE = r"(?:execution\s+)?context(?:[_ ]id)?"
 CONTEXT_ERROR_PATTERN = re.compile(
-    r"context\s*(not\s*found|does\s*not\s*exist|is\s*invalid|expired)|"
-    r"invalid\s*context|"
-    r"\bcontext_id\b|"
-    r"execution\s*context",
+    rf"^(?:error:\s*)?(?:the\s+)?(?:{_CONTEXT_REFERENCE}"
+    r"(?:\s+(?:\d+|['\"][^'\"]+['\"]))?\s+"
+    r"(?:not\s+found|does\s+not\s+exist|(?:is\s+)?invalid|"
+    r"is\s+not\s+valid|(?:(?:has|is)\s+)?expired)\b"
+    rf"|(?:invalid\s+{_CONTEXT_REFERENCE}(?:\s+provided)?"
+    rf"|(?:expired|no\s+such)\s+{_CONTEXT_REFERENCE})"
+    r"(?=\s*(?:[.!,:;]|$)))",
     re.IGNORECASE,
 )
 
@@ -204,25 +207,8 @@ class DatabricksExecutor:
         self.create_context()
 
     def _is_context_invalid_error(self, error: Exception) -> bool:
-        """Check if an error indicates the context is invalid.
-
-        Only matches errors that specifically relate to execution context,
-        not general errors like "File not found" or "Variable not found".
-
-        Args:
-            error: The exception to check.
-
-        Returns:
-            True if the error indicates context invalidation.
-        """
-        error_str = str(error)
-
-        # Must contain "context" to be considered a context error (case-insensitive)
-        if "context" not in error_str.lower():
-            return False
-
-        # Use pre-compiled pattern for efficient matching
-        return CONTEXT_ERROR_PATTERN.search(error_str) is not None
+        """Return whether the provider explicitly rejected the command context."""
+        return CONTEXT_ERROR_PATTERN.match(str(error).strip()) is not None
 
     def execute(
         self,
