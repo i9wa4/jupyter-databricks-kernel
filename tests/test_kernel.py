@@ -412,7 +412,8 @@ class TestProgressDisplay:
     ) -> None:
         import asyncio
 
-        async def execute(code, *, on_progress):
+        async def execute(code, *, on_progress, include_table):
+            assert include_table is True
             on_progress("Executing cell")
             asyncio.get_running_loop().call_soon(on_progress, "Late update")
             return {"value": "42"}

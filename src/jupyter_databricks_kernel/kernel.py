@@ -603,7 +603,9 @@ class DatabricksKernel(Kernel):
 
         try:
             result = await self._serverless.execute(
-                code, on_progress=None if silent else show_progress
+                code,
+                on_progress=None if silent else show_progress,
+                include_table=not silent,
             )
         except Exception as error:
             result = {
@@ -637,12 +639,16 @@ class DatabricksKernel(Kernel):
                 **result["error"],
             }
         if not silent and "value" in result:
+            data = {"text/plain": result["value"]}
+            if (table := result.get("table")) is not None:
+                if (rendered := self._render_table_preview(table)) is not None:
+                    data["text/html"] = rendered
             self.send_response(
                 self.iopub_socket,
                 "execute_result",
                 {
                     "execution_count": self.execution_count,
-                    "data": {"text/plain": result["value"]},
+                    "data": data,
                     "metadata": {},
                 },
             )
@@ -652,6 +658,41 @@ class DatabricksKernel(Kernel):
             "payload": [],
             "user_expressions": {},
         }
+
+    def _render_table_preview(self, table: dict[str, Any]) -> str | None:
+        columns, rows = table["columns"], table["rows"]
+        schema = [{"name": label} for label in columns]
+        limit = 256 * 1024
+
+        def render(count: int) -> str:
+            markup = self._generate_html_table(rows[:count], schema)
+            if table["truncated"] or count < len(rows):
+                markup += (
+                    f"<p>Table preview truncated ({count} of "
+                    f"{table['total_rows']} rows, "
+                    f"{len(columns)} of {table['total_columns']} columns).</p>"
+                )
+            return markup
+
+        try:
+            full = render(len(rows))
+            if len(full.encode("utf-8")) <= limit:
+                return full
+            # The escape expansion depends on the actual cells. Keep the largest
+            # leading subset, including its final truncation annotation.
+            low, high = 1, len(rows) - 1
+            best = None
+            while low <= high:
+                middle = (low + high) // 2
+                candidate = render(middle)
+                if len(candidate.encode("utf-8")) <= limit:
+                    best = candidate
+                    low = middle + 1
+                else:
+                    high = middle - 1
+            return best
+        except UnicodeEncodeError:
+            return None
 
     async def interrupt_request(self, stream: Any, ident: Any, parent: Any) -> None:
         """Disconnect the Serverless worker for an in-flight interrupt."""

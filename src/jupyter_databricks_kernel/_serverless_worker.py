@@ -16,7 +16,7 @@ import tempfile
 import traceback
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path, PurePosixPath
-from typing import Any
+from typing import Any, TypedDict, TypeGuard
 
 
 def snapshot_digest(files: dict[str, bytes]) -> str:
@@ -84,6 +84,139 @@ FRAME_LIMIT = 8 * 1024 * 1024
 # envelope, JSON separators, protocol marker and newline.
 ENCODED_FIELD_LIMIT = (FRAME_LIMIT - 8192) // 5
 TRUNCATED = "\n[Serverless SSH result truncated]"
+TABLE_ROWS = 50
+TABLE_COLUMNS = 20
+TABLE_HEADING_CHARS = 120
+TABLE_CELL_CHARS = 200
+TABLE_JSON_BYTES = 96 * 1024
+
+
+class TablePreview(TypedDict):
+    columns: list[str]
+    rows: list[list[str]]
+    total_rows: int
+    total_columns: int
+    truncated: bool
+
+
+def _table_json_bytes(value: object) -> int:
+    # The worker uses this same ASCII JSON encoding in the surrounding frame.
+    return len(json.dumps(value, ensure_ascii=True))
+
+
+def is_table_preview(value: object) -> TypeGuard[TablePreview]:
+    """Validate untrusted optional table data without interpreting markup."""
+    if type(value) is not dict or value.keys() != {
+        "columns",
+        "rows",
+        "total_rows",
+        "total_columns",
+        "truncated",
+    }:
+        return False
+    columns, rows = value["columns"], value["rows"]
+    total_rows, total_columns = value["total_rows"], value["total_columns"]
+    if (
+        type(value["truncated"]) is not bool
+        or type(columns) is not list
+        or len(columns) > TABLE_COLUMNS
+        or type(rows) is not list
+        or len(rows) > TABLE_ROWS
+        or type(total_rows) is not int
+        or not len(rows) <= total_rows <= sys.maxsize
+        or type(total_columns) is not int
+        or not len(columns) <= total_columns <= sys.maxsize
+        or (total_rows > 0 and not rows)
+        or (total_columns > 0 and not columns)
+        or (
+            not value["truncated"]
+            and (len(rows), len(columns)) != (total_rows, total_columns)
+        )
+        or any(
+            type(label) is not str or len(label) > TABLE_HEADING_CHARS
+            for label in columns
+        )
+    ):
+        return False
+    if any(
+        type(row) is not list
+        or len(row) != len(columns)
+        or any(type(cell) is not str or len(cell) > TABLE_CELL_CHARS for cell in row)
+        for row in rows
+    ):
+        return False
+    return _table_json_bytes(value) <= TABLE_JSON_BYTES
+
+
+def _fit_table_json(preview: TablePreview) -> TablePreview | None:
+    if _table_json_bytes(preview) <= TABLE_JSON_BYTES:
+        return preview
+
+    rows = preview["rows"]
+    preview["rows"] = []
+    preview["truncated"] = True
+    size = _table_json_bytes(preview)
+    if size > TABLE_JSON_BYTES:
+        return None
+    for row in rows:
+        # Appending to the nested array adds exactly this row and a separator.
+        size += _table_json_bytes(row) + (2 if preview["rows"] else 0)
+        if size > TABLE_JSON_BYTES:
+            break
+        preview["rows"].append(row)
+    return preview if preview["rows"] or not preview["total_rows"] else None
+
+
+def _dataframe_preview(value: Any) -> TablePreview | None:
+    try:
+        pandas = sys.modules.get("pandas")
+        if pandas is None or type(value) is not getattr(pandas, "DataFrame", None):
+            return None
+        height, width = value.shape
+        truncated = height > TABLE_ROWS or width > TABLE_COLUMNS
+
+        def text(cell: object, limit: int) -> str:
+            nonlocal truncated
+            if pandas.api.types.is_scalar(cell) and pandas.isna(cell):
+                return ""
+            rendered = str(cell)
+            if len(rendered) > limit:
+                truncated = True
+                return rendered[: limit - 1] + "…"
+            return rendered
+
+        frame = value.iloc[:TABLE_ROWS, :TABLE_COLUMNS]
+        columns = [text(label, TABLE_HEADING_CHARS) for label in frame.columns]
+        rows = (
+            [
+                [text(cell, TABLE_CELL_CHARS) for cell in row]
+                for row in frame.itertuples(index=False, name=None)
+            ]
+            if columns
+            else [[] for _ in range(min(height, TABLE_ROWS))]
+        )
+        return _fit_table_json(
+            {
+                "columns": columns,
+                "rows": rows,
+                "total_rows": height,
+                "total_columns": width,
+                "truncated": truncated,
+            }
+        )
+    except Exception:
+        # Optional formatting failures leave the plain result available.
+        return None
+
+
+def _encode_frame(marker: str, payload: dict[str, Any]) -> bytes:
+    frame = (marker + json.dumps(payload, ensure_ascii=True) + "\n").encode()
+    if len(frame) > FRAME_LIMIT and "table" in payload:
+        payload = {key: value for key, value in payload.items() if key != "table"}
+        frame = (marker + json.dumps(payload, ensure_ascii=True) + "\n").encode()
+    if len(frame) > FRAME_LIMIT:
+        raise ValueError("Serverless SSH frame is too large")
+    return frame
 
 
 def _bounded_text(text: str, limit: int = ENCODED_FIELD_LIMIT) -> str:
@@ -119,8 +252,9 @@ def _bounded_traceback(lines: list[str]) -> list[str]:
     return shortened
 
 
-def _execute_cell(code: str, namespace: dict[str, Any]) -> dict[str, Any]:
-    reply: dict[str, Any] = {}
+def _execute_cell(
+    code: str, namespace: dict[str, Any], *, include_table: bool = False
+) -> dict[str, Any]:
     try:
         tree = ast.parse(code, filename="<jupyter-cell>")
         tail = None
@@ -133,14 +267,22 @@ def _execute_cell(code: str, namespace: dict[str, Any]) -> dict[str, Any]:
                 compile(ast.Expression(tail), "<jupyter-cell>", "eval"), namespace
             )
             if value is not None:
-                reply["value"] = _bounded_text(repr(value))
+                plain = _bounded_text(repr(value))
+                table = _dataframe_preview(value) if include_table else None
+                return (
+                    {"value": plain, "table": table}
+                    if table is not None
+                    else {"value": plain}
+                )
     except (Exception, SystemExit, KeyboardInterrupt) as error:
-        reply["error"] = {
-            "ename": _bounded_text(type(error).__name__),
-            "evalue": _bounded_text(str(error)),
-            "traceback": _bounded_traceback(traceback.format_exception(error)),
+        return {
+            "error": {
+                "ename": _bounded_text(type(error).__name__),
+                "evalue": _bounded_text(str(error)),
+                "traceback": _bounded_traceback(traceback.format_exception(error)),
+            }
         }
-    return reply
+    return {}
 
 
 def _program_stream(fd: int) -> io.TextIOWrapper:
@@ -158,7 +300,9 @@ def _read_output(fd: int) -> str:
     return _bounded_text(data[:OUTPUT_LIMIT].decode(errors="replace") + suffix)
 
 
-def _evaluate(code: str, namespace: dict[str, Any], null_fd: int) -> dict[str, Any]:
+def _evaluate(
+    code: str, namespace: dict[str, Any], null_fd: int, *, include_table: bool = False
+) -> dict[str, Any]:
     # Anonymous regular files also accept inherited child writes without blocking
     # the child on a pipe or joining child bytes to a protocol frame.
     with tempfile.TemporaryFile() as stdout, tempfile.TemporaryFile() as stderr:
@@ -168,7 +312,7 @@ def _evaluate(code: str, namespace: dict[str, Any], null_fd: int) -> dict[str, A
             os.dup2(stderr.fileno(), 2)
             with _program_stream(1) as out, _program_stream(2) as err:
                 with redirect_stdout(out), redirect_stderr(err):
-                    reply = _execute_cell(code, namespace)
+                    reply = _execute_cell(code, namespace, include_table=include_table)
         finally:
             for fd in (0, 1, 2):
                 os.dup2(null_fd, fd)
@@ -252,10 +396,7 @@ def _serve(
     reader: Any, writer: Any, null_fd: int, marker: str, host: str, principal_id: str
 ) -> None:
     def send(kind: str, request_id: int, **payload: Any) -> None:
-        frame = json.dumps(
-            {"kind": kind, "id": request_id, **payload}, ensure_ascii=True
-        )
-        writer.write((marker + frame + "\n").encode())
+        writer.write(_encode_frame(marker, {"kind": kind, "id": request_id, **payload}))
         writer.flush()
 
     with tempfile.TemporaryDirectory(prefix="jupyter-databricks-ssh-") as folder:
@@ -301,7 +442,12 @@ def _serve(
                     send(
                         "result",
                         request_id,
-                        **_evaluate(request["code"], namespace, null_fd),
+                        **_evaluate(
+                            request["code"],
+                            namespace,
+                            null_fd,
+                            include_table=request.get("include_table") is True,
+                        ),
                     )
                 else:
                     return

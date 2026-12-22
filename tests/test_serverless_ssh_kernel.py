@@ -19,6 +19,12 @@ from jupyter_client import BlockingKernelClient, KernelManager
 from nbclient import NotebookClient
 
 from jupyter_databricks_kernel import serverless_ssh
+from jupyter_databricks_kernel._serverless_worker import (
+    FRAME_LIMIT,
+    TABLE_JSON_BYTES,
+    _encode_frame,
+    is_table_preview,
+)
 from jupyter_databricks_kernel.config import Config, SyncConfig
 from jupyter_databricks_kernel.install import install_kernel
 from jupyter_databricks_kernel.install import main as install_main
@@ -109,6 +115,10 @@ def record(**values):
         log.write(json.dumps(values) + "\n")
 
 record(cli=os.getpid(), connection_name=name)
+table_fixture = os.environ.get("TEST_SSH_TABLE_RESULTS")
+table_overrides = (
+    iter(json.loads(Path(table_fixture).read_text())) if table_fixture else None
+)
 stall = os.environ.get("TEST_STALL_TRANSPORT")
 keep_pipe_open = os.environ.get("TEST_KEEP_TRANSPORT_OPEN") == "1"
 if keep_pipe_open:
@@ -137,6 +147,12 @@ def forward_requests():
                 if os.environ.get("TEST_BAD_SYNC") == "1" and frame["kind"] == "sync":
                     frame["digest"] = "incorrect"
                     line = json.dumps(frame).encode()
+                if (
+                    frame["kind"] == "execute"
+                    and "# non-bool table request" in frame["code"]
+                ):
+                    frame["include_table"] = 1
+                    line = json.dumps(frame).encode()
                 worker.stdin.write(line + b"\n")
                 worker.stdin.flush()
                 if stall == "execute_write" and frame["kind"] == "sync":
@@ -149,7 +165,11 @@ def forward_requests():
 if stall != "sync_write":
     Thread(target=forward_requests, daemon=True).start()
 for line in worker.stdout:
-    frame = json.loads(line.split(b":", 2)[2])
+    prefix, marker, encoded = line.split(b":", 2)
+    frame = json.loads(encoded)
+    if table_overrides is not None and frame["kind"] == "result":
+        frame.update(next(table_overrides))
+        line = b":".join((prefix, marker, json.dumps(frame).encode())) + b"\n"
     record(received=frame["kind"], id=frame["id"])
     if (stall, frame["kind"]) in {("sync_read", "synced"), ("execute_read", "result")}:
         if keep_pipe_open:
@@ -525,6 +545,268 @@ def test_serverless_progress_is_ephemeral_and_silent_is_quiet(project: Project) 
     finally:
         manager.shutdown_kernel(now=False)
         client.stop_channels()
+
+
+def _table(columns, rows, *, total_rows=None, total_columns=None, truncated=False):
+    return {
+        "columns": columns,
+        "rows": rows,
+        "total_rows": len(rows) if total_rows is None else total_rows,
+        "total_columns": len(columns) if total_columns is None else total_columns,
+        "truncated": truncated,
+    }
+
+
+def test_serverless_optional_table_through_installed_kernel(project: Project) -> None:
+    table = _table(
+        ["<heading>&", "日本😀"],
+        [["<b>&\"'", ""], ["次😀", ""]],
+        total_rows=3,
+        truncated=True,
+    )
+    wide = ["column"] * 20
+    json_too_large = _table(wide, [["😀" * 200] * 20 for _ in range(5)])
+    html_too_large = _table(wide, [["'" * 55] * 20 for _ in range(50)])
+    assert not is_table_preview(json_too_large)
+    assert is_table_preview(html_too_large)
+    overrides = [
+        {"table": table, "html": "<strong>untrusted markup</strong>"},
+        {"table": "<strong>untrusted table markup</strong>"},
+        {"table": {**table, "html": "<b>unexpected field</b>"}},
+        {"table": {**table, "rows": [["short row"]]}},
+        {"table": json_too_large},
+        {"table": html_too_large},
+        {"table": _table(["one"], [["\ud800"]])},
+        {"table": _table(["empty"], [])},
+        {"table": table},
+        {"table": table},
+        {"table": table},
+    ]
+    fixture = project.root.parent / "table-results.json"
+    fixture.write_text(json.dumps(overrides))
+    project.env["TEST_SSH_TABLE_RESULTS"] = str(fixture)
+
+    manager = KernelManager(kernel_name="databricks-serverless-ssh")
+    manager.start_kernel(cwd=str(project.root), env=project.env)
+    client = manager.client()
+    client.start_channels()
+    try:
+        client.wait_for_ready(timeout=15)
+        for index in range(len(overrides)):
+            code, silent = "print('stream'); 'plain answer'", False
+            if index == 0:
+                code = "import sys; assert 'pandas' not in sys.modules; " + code
+            elif index == 8:
+                silent = True
+            elif index == 9:
+                code = "print('stream'); raise ValueError('unchanged error')"
+            elif index == 10:
+                code = "print('stream')"
+            request = client.execute(code, silent=silent)
+            messages = _cell_iopub(client, request)
+            reply = _shell_reply(client, request, "execute_reply", time.monotonic() + 5)
+            kinds = [message["msg_type"] for message in messages]
+            if silent:
+                assert kinds == ["status", "status"]
+                assert reply["content"]["status"] == "ok"
+                continue
+            if index == 9:
+                assert kinds[-4:] == ["clear_output", "stream", "error", "status"]
+                assert reply["content"]["ename"] == "ValueError"
+                assert reply["content"]["evalue"] == "unchanged error"
+                continue
+            assert reply["content"]["status"] == "ok"
+            if index == 10:
+                assert kinds[-3:] == ["clear_output", "stream", "status"]
+                assert "execute_result" not in kinds
+                continue
+            assert kinds[-4:] == ["clear_output", "stream", "execute_result", "status"]
+            assert kinds.count("execute_result") == 1
+            assert messages[-3]["content"] == {"name": "stdout", "text": "stream\n"}
+            data = messages[-2]["content"]["data"]
+            assert data["text/plain"] == "'plain answer'"
+            if index == 0:
+                assert set(data) == {"text/plain", "text/html"}
+                markup = data["text/html"]
+                assert "<th>&lt;heading&gt;&amp;</th>" in markup
+                assert "<th>日本😀</th>" in markup
+                assert "<td>&lt;b&gt;&amp;&quot;&#x27;</td>" in markup
+                assert "<td>次😀</td><td></td>" in markup
+                assert "2 of 3 rows, 2 of 2 columns" in markup
+                assert "untrusted markup" not in markup
+            elif index == 5:
+                markup = data["text/html"]
+                assert "38 of 50 rows, 20 of 20 columns" in markup
+                assert markup.count("<td>") == 38 * 20
+                assert len(markup.encode("utf-8")) <= 256 * 1024
+                extra = "<tr>" + ("<td>" + "&#x27;" * 55 + "</td>") * 20 + "</tr>"
+                assert len((markup + extra).encode("utf-8")) > 256 * 1024
+            elif index == 7:
+                assert "<th>empty</th>" in data["text/html"]
+                assert "<tbody></tbody>" in data["text/html"]
+            else:
+                assert data == {"text/plain": "'plain answer'"}
+    finally:
+        manager.shutdown_kernel(now=False)
+        client.stop_channels()
+
+
+def test_serverless_optional_table_encoded_limits() -> None:
+    rows = [[""] * 20 for _ in range(50)]
+    preview = _table(["column"] * 20, rows)
+    remaining = TABLE_JSON_BYTES - len(json.dumps(preview))
+    for row in rows:
+        for index in range(len(row)):
+            length = min(remaining, 200)
+            row[index] = "x" * length
+            remaining -= length
+    assert remaining == 0
+    assert len(json.dumps(preview).encode("ascii")) == TABLE_JSON_BYTES
+    assert is_table_preview(preview)
+    rows[-1][-1] += "x"
+    assert not is_table_preview(preview)
+
+    marker = "JDK-SSH-1:test:"
+    small_table = _table(["a"], [["😀"]])
+    payload = {"kind": "result", "id": 1, "value": "", "table": small_table}
+    payload["value"] = "x" * (FRAME_LIMIT - len(_encode_frame(marker, payload)))
+    wire = _encode_frame(marker, payload)
+    assert len(wire) == FRAME_LIMIT
+    assert json.loads(wire[len(marker) :])["table"] == small_table
+    payload["value"] += "x"
+    smaller = json.loads(_encode_frame(marker, payload)[len(marker) :])
+    assert "table" not in smaller
+    assert smaller["value"] == payload["value"]
+
+
+def test_installed_serverless_kernel_real_pandas_preview(project: Project) -> None:
+    pandas = pytest.importorskip("pandas")
+    pandas_site = Path(pandas.__file__).resolve().parent.parent
+    project.env["TEST_SSH_FIXTURES"] += os.pathsep + str(pandas_site)
+
+    sources = [
+        "import sys; assert 'pandas' not in sys.modules; 42",
+        "import pandas as pd\n"
+        "df = pd.DataFrame([[None, pd.NA, float('nan'), pd.NaT], "
+        "['<cell>&', '日本😀', 3, '']], "
+        "columns=['<label>', 'same', 'same', ''], dtype=object)\n"
+        "print(repr(df), end='')\ndf",
+        "df = pd.DataFrame([[0] * 21 for _ in range(51)], dtype=object)\n"
+        "df.columns = ['見' * 121] + list(range(1, 21))\n"
+        "df.iloc[0, 0] = '😀' * 201\ndf",
+        "pd.DataFrame(columns=['empty'])",
+        "pd.DataFrame(index=range(2))",
+        "class Derived(pd.DataFrame): pass\nDerived({'a': [1]})",
+        "pd.DataFrame([['日' * 200] * 20 for _ in range(10)])",
+        "pd.DataFrame([['😀' * 200] * 20 for _ in range(10)])",
+        "pd.DataFrame([[chr(39) * 55] * 20 for _ in range(50)])",
+        "class BrokenCell:\n"
+        "    def __str__(self): raise RuntimeError('optional conversion')\n"
+        "pd.DataFrame.__repr__ = lambda self: 'original plain representation'\n"
+        "pd.DataFrame({'a': [BrokenCell()]})",
+        "class InterruptedCell:\n"
+        "    def __str__(self):\n"
+        "        print('preview stderr', file=sys.stderr)\n"
+        "        raise KeyboardInterrupt('preview interrupted')\n"
+        "print('before preview')\npd.DataFrame({'a': [InterruptedCell()]})",
+        "class ExitingCell:\n"
+        "    def __str__(self): raise SystemExit('preview exit')\n"
+        "pd.DataFrame({'a': [ExitingCell()]})",
+        "print('after errors'); 7",
+        "print('silent stream'); pd.DataFrame({'a': [InterruptedCell()]})",
+        "pd.DataFrame({'a': [InterruptedCell()]})  # non-bool table request",
+        "class BadRepr:\n"
+        "    def __repr__(self): raise RuntimeError('existing repr error')\n"
+        "BadRepr()",
+    ]
+
+    manager = KernelManager(kernel_name="databricks-serverless-ssh")
+    manager.start_kernel(cwd=str(project.root), env=project.env)
+    client = manager.client()
+    client.start_channels()
+    outputs = []
+    try:
+        client.wait_for_ready(timeout=15)
+        for index, source in enumerate(sources):
+            silent = index in (13, 15)
+            request = client.execute(source, silent=silent)
+            messages = _cell_iopub(client, request)
+            reply = _shell_reply(client, request, "execute_reply", time.monotonic() + 5)
+            kinds = [message["msg_type"] for message in messages]
+            if silent:
+                assert kinds == ["status", "status"]
+                assert [m["content"]["execution_state"] for m in messages] == [
+                    "busy",
+                    "idle",
+                ]
+                if index == 13:
+                    assert reply["content"]["status"] == "ok"
+                else:
+                    assert reply["content"]["ename"] == "RuntimeError"
+                    assert reply["content"]["evalue"] == "existing repr error"
+                continue
+            if index == 14:
+                assert messages[-2]["content"]["data"] == {
+                    "text/plain": "original plain representation"
+                }
+            if index in (10, 11):
+                error_name = "KeyboardInterrupt" if index == 10 else "SystemExit"
+                assert reply["content"]["ename"] == error_name
+                assert messages[-2]["content"]["ename"] == error_name
+                assert "execute_result" not in kinds
+                assert "clear_output" in kinds
+                if index == 10:
+                    assert kinds[-5:] == [
+                        "clear_output",
+                        "stream",
+                        "stream",
+                        "error",
+                        "status",
+                    ]
+                    assert [m["content"] for m in messages[-4:-2]] == [
+                        {"name": "stdout", "text": "before preview\n"},
+                        {"name": "stderr", "text": "preview stderr\n"},
+                    ]
+                    assert reply["content"]["evalue"] == "preview interrupted"
+            else:
+                assert reply["content"]["status"] == "ok"
+                assert kinds.count("execute_result") == 1
+                assert kinds.index("clear_output") < kinds.index("execute_result")
+            outputs.append(
+                [
+                    nbformat.v4.output_from_msg(message)
+                    for message in messages
+                    if message["msg_type"] in {"execute_result", "stream", "error"}
+                ]
+            )
+    finally:
+        manager.shutdown_kernel(now=False)
+        client.stop_channels()
+
+    assert outputs[0][0].data == {"text/plain": "42"}
+    assert [output.output_type for output in outputs[1]] == ["stream", "execute_result"]
+    data = outputs[1][1].data
+    assert data["text/plain"] == outputs[1][0].text
+    markup = data["text/html"]
+    assert "<th>&lt;label&gt;</th><th>same</th><th>same</th><th></th>" in markup
+    assert "<tr><td></td><td></td><td></td><td></td></tr>" in markup
+    assert "<td>&lt;cell&gt;&amp;</td><td>日本😀</td><td>3</td><td></td>" in markup
+
+    truncated = outputs[2][0].data["text/html"]
+    assert truncated.count("<th>") == 20
+    assert truncated.count("<tr>") == 51
+    assert f"<th>{'見' * 119}…</th>" in truncated
+    assert f"<td>{'😀' * 199}…</td>" in truncated
+    assert "50 of 51 rows, 20 of 21 columns" in truncated
+    assert "<tbody></tbody>" in outputs[3][0].data["text/html"]
+    assert "<tbody><tr></tr><tr></tr></tbody>" in outputs[4][0].data["text/html"]
+    assert set(outputs[5][0].data) == {"text/plain"}
+    for index, rows, total in ((6, 4, 10), (7, 2, 10), (8, 38, 50)):
+        rendered = outputs[index][0].data["text/html"]
+        assert f"{rows} of {total} rows, 20 of 20 columns" in rendered
+        assert rendered.count("<td>") == rows * 20
+    assert outputs[9][0].data == {"text/plain": "original plain representation"}
+    assert outputs[12][1].data == {"text/plain": "7"}
 
 
 def test_profile_bound_kernel_two_distinct_requests(project: Project) -> None:
