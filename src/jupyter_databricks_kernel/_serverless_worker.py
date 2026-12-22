@@ -6,6 +6,7 @@ import ast
 import base64
 import hashlib
 import importlib
+import importlib.util
 import io
 import json
 import os
@@ -45,11 +46,11 @@ def _target(root: Path, name: str) -> Path:
 
 
 def _sync_project(
-    root: Path, owned: set[str], files: dict[str, bytes], expected: str
+    root: Path, owned: dict[str, int], files: dict[str, bytes], expected: str
 ) -> None:
     if snapshot_digest(files) != expected:
         raise ValueError("Invalid snapshot digest")
-    for name in owned - files.keys():
+    for name in owned.keys() - files.keys():
         _target(root, name).unlink(missing_ok=True)
     for name, data in files.items():
         target = _target(root, name)
@@ -68,14 +69,41 @@ def _sync_project(
                 staged.replace(target)
             finally:
                 staged.unlink(missing_ok=True)
+        if target.suffix == ".py":
+            # -B prevents writes, but reload can still read existing bytecode.
+            cache = Path(importlib.util.cache_from_source(str(target)))
+            if (
+                cache.is_relative_to(root)
+                and cache.relative_to(root).as_posix() not in files
+                and cache.parent.resolve() == cache.parent
+                and cache.is_file()
+            ):
+                cache.unlink(missing_ok=True)
     readback = {name: _target(root, name).read_bytes() for name in files}
     if snapshot_digest(readback) != expected:
         raise ValueError("Project file readback differs")
-    if any(_target(root, name).exists() for name in owned - files.keys()):
+    if any(_target(root, name).exists() for name in owned.keys() - files.keys()):
         raise ValueError("Removed project file still exists")
     owned.clear()
-    owned.update(files)
-    importlib.invalidate_caches()
+    owned.update((name, len(data)) for name, data in files.items())
+
+
+def _verify_project(root: Path, owned: dict[str, int], expected: str) -> bool:
+    # Re-read owned files instead of trusting the last successful transfer.
+    readback = {}
+    for name, size in owned.items():
+        target = _target(root, name)
+        if not target.is_file():
+            return False
+        try:
+            with target.open("rb") as handle:
+                data = handle.read(size + 1)
+        except FileNotFoundError:
+            return False
+        if len(data) != size:
+            return False
+        readback[name] = data
+    return snapshot_digest(readback) == expected
 
 
 OUTPUT_LIMIT = 512 * 1024
@@ -405,7 +433,7 @@ def _serve(
         ownership = root.lstat()
         paths = tuple(entry for entry in sys.path if entry)
         _restore_project(root, ownership, paths)
-        owned: set[str] = set()
+        owned: dict[str, int] = {}
         synced = False
         try:
             spark = _spark(host, principal_id)
@@ -419,14 +447,20 @@ def _serve(
                 request = json.loads(line)
                 request_id = request["id"]
                 if request["kind"] == "sync":
+                    synced = False
                     try:
                         _restore_project(root, ownership, paths)
-                        files = {
-                            name: base64.b64decode(data, validate=True)
-                            for name, data in request["files"].items()
-                        }
                         expected = request["digest"]
-                        _sync_project(root, owned, files, expected)
+                        if "files" in request:
+                            files = {
+                                name: base64.b64decode(data, validate=True)
+                                for name, data in request["files"].items()
+                            }
+                            _sync_project(root, owned, files, expected)
+                        elif not _verify_project(root, owned, expected):
+                            send("sync_needed", request_id)
+                            continue
+                        importlib.invalidate_caches()
                     except (OSError, RuntimeError, ValueError):
                         send("sync_error", request_id)
                         return

@@ -88,6 +88,7 @@ class ServerlessSSHExecutor:
         self._closed = False
         self._unknown = False
         self._request_id = 0
+        self._verified_snapshot: str | None = None
 
     def _command(self, launch: CLILaunch, principal: str) -> list[str]:
         worker = Path(__file__).with_name("_serverless_worker.py").read_text()
@@ -411,10 +412,6 @@ class ServerlessSSHExecutor:
         snapshot = await asyncio.to_thread(
             Snapshot.capture, self._selector, excluded_paths=private_paths
         )
-        archive = {
-            name: base64.b64encode(data).decode()
-            for name, data in snapshot.files.items()
-        }
         with self._lifecycle:
             if admission.interrupted:
                 raise PoCError("Serverless SSH cell interrupted before dispatch")
@@ -427,11 +424,7 @@ class ServerlessSSHExecutor:
             await self._start(admission)
         if admission.on_progress is not None:
             admission.on_progress("Synchronizing files")
-        ack = await self._request(
-            admission, "sync", SYNC_TIMEOUT, files=archive, digest=snapshot.snapshot_id
-        )
-        if ack.get("kind") != "synced" or ack.get("digest") != snapshot.snapshot_id:
-            raise PoCError("Serverless SSH sync readback failed before cell dispatch")
+        await self._synchronize(admission, snapshot)
 
         if admission.on_progress is not None:
             admission.on_progress("Executing cell")
@@ -447,6 +440,26 @@ class ServerlessSSHExecutor:
                 "Serverless SSH could not restore the project before cell dispatch"
             )
         return result
+
+    async def _synchronize(self, admission: _Admission, snapshot: Snapshot) -> None:
+        digest = snapshot.snapshot_id
+        async with asyncio.timeout(SYNC_TIMEOUT):
+            ack: dict[str, Any] = {"kind": "sync_needed"}
+            if self._verified_snapshot == digest:
+                ack = await self._request(
+                    admission, "sync", SYNC_TIMEOUT, digest=digest
+                )
+            if ack.get("kind") == "sync_needed":
+                archive = {
+                    name: base64.b64encode(data).decode()
+                    for name, data in snapshot.files.items()
+                }
+                ack = await self._request(
+                    admission, "sync", SYNC_TIMEOUT, files=archive, digest=digest
+                )
+        if ack.get("kind") != "synced" or ack.get("digest") != digest:
+            raise PoCError("Serverless SSH sync readback failed before cell dispatch")
+        self._verified_snapshot = digest
 
     def _signal(self, sig: signal.Signals) -> None:
         process = self._process
