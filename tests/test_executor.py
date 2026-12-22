@@ -176,10 +176,10 @@ class TestExecuteWithReconnect:
         mock_reconnect.assert_not_called()
         assert result.status == "error"
 
-    def test_execute_returns_error_when_retry_also_fails(
+    def test_second_context_rejection_keeps_reconnection(
         self, executor: DatabricksExecutor
     ) -> None:
-        """Test that execution returns error when retry after reconnect also fails."""
+        """A second explicit context rejection still follows a successful create."""
         executor.context_id = "test-context"
 
         with patch.object(executor, "_execute_internal") as mock_exec:
@@ -192,8 +192,9 @@ class TestExecuteWithReconnect:
                 result = executor.execute("print(1)")
 
         assert result.status == "error"
-        assert "Reconnection failed" in (result.error or "")
-        assert result.reconnected is False
+        assert "Context still not found after reconnect" in (result.error or "")
+        assert result.reconnected and result.submission_rejected
+        assert not result.outcome_unknown
 
 
 @pytest.mark.parametrize("with_progress", [False, True])
@@ -304,6 +305,8 @@ def test_classic_timeout_keeps_deadline_and_does_not_replay(
         BadRequest("Missing required field: context_id"),
         BadRequest("Could not validate execution context request"),
         BadRequest("Invalid context ID format"),
+        BadRequest("Context ID not found in request body"),
+        BadRequest("Invalid context ID: must be a UUID"),
         ResourceDoesNotExist("Resource not found for execution context"),
         BadRequest("Invalid parameter: 'Context not found' is not a valid value"),
     ],
@@ -312,6 +315,8 @@ def test_classic_timeout_keeps_deadline_and_does_not_replay(
         "missing-field",
         "generic-400",
         "invalid-field-format",
+        "context-id-absent-from-body",
+        "context-id-must-be-uuid",
         "generic-404",
         "quoted-context-status",
     ],
@@ -333,6 +338,31 @@ def test_classic_preserves_explicit_non_context_rejection(
     commands.execute.assert_called_once()
     commands.create.assert_not_called()
     commands.destroy.assert_not_called()
+
+
+def test_classic_failed_context_creation_does_not_replay(
+    executor: DatabricksExecutor,
+) -> None:
+    executor.context_id = "old-context"
+    commands = MagicMock()
+    executor.client = MagicMock(command_execution=commands)
+    commands.execute.side_effect = ResourceDoesNotExist("Context not found")
+    commands.create.return_value.result.side_effect = RuntimeError("Create failed")
+
+    with (
+        patch.object(executor, "_ensure_cluster_running"),
+        patch("jupyter_databricks_kernel.executor.time.sleep"),
+    ):
+        result = executor.execute("counter += 1")
+
+    assert result.status == "error"
+    assert result.error == "Reconnection failed: Create failed"
+    assert not result.reconnected
+    assert not result.submission_rejected
+    assert not result.outcome_unknown
+    commands.execute.assert_called_once()
+    commands.destroy.assert_called_once()
+    commands.create.assert_called_once()
 
 
 class TestExecutionResult:

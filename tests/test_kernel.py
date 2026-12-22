@@ -6,7 +6,7 @@ import asyncio
 from unittest.mock import MagicMock, patch
 
 import pytest
-from databricks.sdk.errors import ResourceDoesNotExist
+from databricks.sdk.errors import BadRequest, PermissionDenied, ResourceDoesNotExist
 
 from jupyter_databricks_kernel.executor import DatabricksExecutor, ExecutionResult
 from jupyter_databricks_kernel.kernel import DatabricksKernel
@@ -686,9 +686,16 @@ def test_classic_reports_unknown_execution_in_standard_reply(
     )
 
 
+@pytest.mark.parametrize(
+    "rejection",
+    [None, BadRequest("Command options invalid"), PermissionDenied("Access denied")],
+    ids=["unknown", "known-400", "known-403"],
+)
 @pytest.mark.parametrize("silent", [False, True])
-def test_classic_unknown_after_reconnect_defers_setup_to_next_cell(
-    mock_kernel: DatabricksKernel, silent: bool
+def test_classic_failed_submission_after_reconnect_defers_setup_to_next_cell(
+    mock_kernel: DatabricksKernel,
+    silent: bool,
+    rejection: BadRequest | PermissionDenied | None,
 ) -> None:
     command = "counter += 1"
     next_command = "next_value = 2"
@@ -702,7 +709,7 @@ def test_classic_unknown_after_reconnect_defers_setup_to_next_cell(
     )
     commands.execute.side_effect = [
         ResourceDoesNotExist("Context not found"),
-        accepted,
+        accepted if rejection is None else rejection,
         completed,
         completed,
     ]
@@ -755,8 +762,11 @@ def test_classic_unknown_after_reconnect_defers_setup_to_next_cell(
 
         reply = asyncio.run(mock_kernel.do_execute(command, silent=silent))
 
-        assert reply["ename"] == "UnknownExecution"
+        ename = "UnknownExecution" if rejection is None else "ExecutionError"
+        assert reply["ename"] == ename
         assert "The execution context was recreated" in reply["evalue"]
+        if rejection is not None:
+            assert reply["evalue"].startswith(str(rejection))
         assert executor.context_id == "new-context"
         assert mock_kernel._sync_info is None
         assert mock_kernel._last_cluster_zip_path is None
@@ -773,7 +783,10 @@ def test_classic_unknown_after_reconnect_defers_setup_to_next_cell(
             cluster_id="test-cluster", context_id="old-context"
         )
         commands.create.assert_called_once()
-        if silent:
+        if rejection is not None:
+            accepted.result.assert_not_called()
+            commands.command_status.assert_not_called()
+        elif silent:
             accepted.result.assert_called_once()
             commands.command_status.assert_not_called()
         else:
@@ -800,7 +813,7 @@ def test_classic_unknown_after_reconnect_defers_setup_to_next_cell(
                 (
                     "error",
                     {
-                        "ename": "UnknownExecution",
+                        "ename": ename,
                         "evalue": reply["evalue"],
                         "traceback": [],
                     },

@@ -43,19 +43,21 @@ ProgressCallback = Callable[[str, str, float], None]
 # A submit can be retried only when the provider explicitly rejects the context.
 _CONTEXT_REFERENCE = r"(?:execution\s+)?context(?:[_ ]id)?"
 CONTEXT_ERROR_PATTERN = re.compile(
-    rf"^(?:error:\s*)?(?:the\s+)?(?:{_CONTEXT_REFERENCE}"
-    r"(?:\s+(?:\d+|['\"][^'\"]+['\"]))?\s+"
+    rf"(?:error:\s*)?(?:the\s+)?(?:{_CONTEXT_REFERENCE}\s+"
     r"(?:not\s+found|does\s+not\s+exist|(?:is\s+)?invalid|"
-    r"is\s+not\s+valid|(?:(?:has|is)\s+)?expired)\b"
-    rf"|(?:invalid\s+{_CONTEXT_REFERENCE}(?:\s+provided)?"
-    rf"|(?:expired|no\s+such)\s+{_CONTEXT_REFERENCE})"
-    r"(?=\s*(?:[.!,:;]|$)))",
+    r"is\s+not\s+valid|(?:(?:has|is)\s+)?expired)"
+    rf"|invalid\s+{_CONTEXT_REFERENCE}(?:\s+provided)?"
+    rf"|(?:expired|no\s+such)\s+{_CONTEXT_REFERENCE})\.?",
     re.IGNORECASE,
 )
 
 
-class _ContextRejected(RuntimeError):
-    pass
+class _CommandRejected(RuntimeError):
+    """The provider rejected submission before accepting a command."""
+
+
+class _ContextRejected(_CommandRejected):
+    """The provider explicitly rejected the command context."""
 
 
 class _CommandOutcomeUnknown(RuntimeError):
@@ -75,6 +77,7 @@ class ExecutionResult:
     table_data: list[list[Any]] | None = None
     table_schema: list[dict[str, Any]] | None = None
     outcome_unknown: bool = False
+    submission_rejected: bool = False
 
 
 class DatabricksExecutor:
@@ -208,7 +211,7 @@ class DatabricksExecutor:
 
     def _is_context_invalid_error(self, error: Exception) -> bool:
         """Return whether the provider explicitly rejected the command context."""
-        return CONTEXT_ERROR_PATTERN.match(str(error).strip()) is not None
+        return CONTEXT_ERROR_PATTERN.fullmatch(str(error).strip()) is not None
 
     def execute(
         self,
@@ -279,6 +282,17 @@ class DatabricksExecutor:
                 reconnected=reconnected,
                 outcome_unknown=True,
             )
+        except _CommandRejected as error:
+            message = str(error)
+            if reconnected:
+                message += " The execution context was recreated."
+            logger.warning("Command submission rejected: %s", message)
+            return ExecutionResult(
+                status="error",
+                error=message,
+                reconnected=reconnected,
+                submission_rejected=True,
+            )
         except Exception as error:
             if recovering:
                 logger.error("Reconnection failed: %s", error)
@@ -301,9 +315,9 @@ class DatabricksExecutor:
         except (BadRequest, NotFound) as error:
             if self._is_context_invalid_error(error):
                 raise _ContextRejected(str(error)) from error
-            raise
-        except (PermissionDenied, Unauthenticated):
-            raise
+            raise _CommandRejected(str(error)) from error
+        except (PermissionDenied, Unauthenticated) as error:
+            raise _CommandRejected(str(error)) from error
         except Exception as error:
             raise _CommandOutcomeUnknown from error
         if not waiter.command_id:

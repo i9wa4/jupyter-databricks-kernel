@@ -471,7 +471,7 @@ class DatabricksKernel(Kernel):
             exec_elapsed = time.time() - exec_start_time
 
             if result.reconnected:
-                if result.outcome_unknown:
+                if result.outcome_unknown or result.submission_rejected:
                     self._handle_reconnection(defer_setup=True, silent=bool(silent))
                 else:
                     self._handle_reconnection()
