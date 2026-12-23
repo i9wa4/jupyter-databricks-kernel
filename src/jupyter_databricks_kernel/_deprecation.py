@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 import sys
 import warnings
+from typing import TextIO
 
 logger = logging.getLogger(__name__)
 
@@ -23,7 +24,7 @@ def python_311_message() -> str | None:
     return None
 
 
-def warn_if_python_311() -> None:
+def warn_if_python_311(*, for_notebook: bool = False) -> str | None:
     """Warn at startup when running on Python 3.11 or older.
 
     Python 3.11 support ends in v2.0 (planned for Q1 2027, see issue #15).
@@ -35,11 +36,38 @@ def warn_if_python_311() -> None:
     ``jupyter_databricks_kernel.runner``. If the warning filters turn warnings
     into errors (``-W error``, ``PYTHONWARNINGS=error``), the message is logged
     instead so that startup never fails because of this notice.
+
+    The notebook mirrors a startup warning only when Python emitted it.
     """
     message = python_311_message()
     if message is None:
-        return
+        return None
+    notice = FutureWarning(message)
+    previous_showwarning = warnings.showwarning
+    emitted = False
+
+    def observe_warning(
+        message: Warning | str,
+        category: type[Warning],
+        filename: str,
+        lineno: int,
+        file: TextIO | None = None,
+        line: str | None = None,
+    ) -> None:
+        nonlocal emitted
+        if message is notice:
+            emitted = True
+        previous_showwarning(message, category, filename, lineno, file, line)
+
+    # Observe the actual emission without resetting Python's warning registry.
+    if for_notebook:
+        warnings.showwarning = observe_warning
     try:
-        warnings.warn(message, FutureWarning, stacklevel=2)
+        warnings.warn(notice, stacklevel=2)
     except Warning:
         logger.warning(message)
+        return None
+    finally:
+        if for_notebook:
+            warnings.showwarning = previous_showwarning
+    return message if emitted else None

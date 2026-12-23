@@ -39,3 +39,65 @@ See: [table-exporter/README.md](./table-exporter/README.md)
    ```
 
    `run-ipynb` remains available as a compatibility alias.
+
+## serverless-ssh-file-sync
+
+[file-sync.ipynb](./serverless-ssh-file-sync/file-sync.ipynb) imports
+two local modules after the kernel syncs them to Databricks serverless compute.
+The second cell checks that the Python worker retained the imported value and
+that Spark is available.
+
+### Run the notebook
+
+1. Use Databricks CLI v1.30.0 and an existing named workspace OAuth
+   user-to-machine (U2M) profile for a workspace that supports Serverless SSH.
+   See [Serverless SSH kernel setup](../README.md#serverless-ssh-kernel).
+
+2. In your local Jupyter Python environment, install the published kernel and
+   confirm the workspace and user in the terminal. Replace `NAME` with your
+   CLI profile name.
+
+   ```bash
+   python -m pip install 'jupyter-databricks-kernel==1.5.0'
+   python -m jupyter_databricks_kernel.install --serverless-ssh --profile NAME
+   ```
+
+3. From the checkout root, copy the notebook and its `src/` tree into a fresh
+   directory outside the checkout. Use a location with no ancestor
+   `pyproject.toml` so the kernel uses the copied folder as the project root.
+   The kernel looks for that file in parent directories.
+
+   ```bash
+   sample_dir=$(mktemp -d)
+   cp examples/serverless-ssh-file-sync/file-sync.ipynb "$sample_dir/"
+   cp -R examples/serverless-ssh-file-sync/src "$sample_dir/"
+   printf '%s\n' "$sample_dir"
+   ```
+
+4. With the Jupyter extension installed in VS Code, use **File > Open Folder**
+   to open the printed directory. Open `file-sync.ipynb`, select
+   **Databricks Serverless SSH** in the kernel picker, and run the two cells
+   in order. The first cell can
+   take a few minutes while the server starts.
+
+### Expected output
+
+The following output was observed with the published 1.5.0 kernel over the
+Jupyter protocol.
+
+First cell
+
+```text
+imported_value=42
+metrics_origin=src/candidate/metrics.py
+values_origin=src/candidate/inputs/values.py
+```
+
+Second cell
+
+```text
+worker_reused=true
+retained_value=42
+spark_rows=5
+spark_sum=15
+```

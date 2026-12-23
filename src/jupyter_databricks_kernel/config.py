@@ -87,7 +87,9 @@ class Config:
         return None
 
     @classmethod
-    def load(cls, config_path: Path | None = None) -> Config:
+    def load(
+        cls, config_path: Path | None = None, *, load_classic: bool = True
+    ) -> Config:
         """Load configuration from environment variables and config files.
 
         Priority order for cluster_id and mcp_profile:
@@ -100,6 +102,7 @@ class Config:
         Args:
             config_path: Optional path to the pyproject.toml file for sync settings.
                          If not provided, searches current and parent directories.
+            load_classic: Load Classic routing config and credential profile metadata.
 
         Returns:
             Loaded configuration.
@@ -107,24 +110,25 @@ class Config:
         logger.debug("Loading configuration")
         config = cls()
 
-        # Load from environment variables (highest priority)
-        config.cluster_id = os.environ.get("DATABRICKS_CLUSTER_ID")
-        if config.cluster_id:
-            logger.debug("Cluster ID from environment: %s", config.cluster_id)
+        if load_classic:
+            # Load from environment variables (highest priority)
+            config.cluster_id = os.environ.get("DATABRICKS_CLUSTER_ID")
+            if config.cluster_id:
+                logger.debug("Cluster ID from environment: %s", config.cluster_id)
 
-        config.mcp_profile = os.environ.get("DATABRICKS_MCP_PROFILE")
-        if config.mcp_profile:
-            logger.debug("MCP profile from environment: %s", config.mcp_profile)
+            config.mcp_profile = os.environ.get("DATABRICKS_MCP_PROFILE")
+            if config.mcp_profile:
+                logger.debug("MCP profile from environment: %s", config.mcp_profile)
 
-        # Load from databrickscfg if fields not set by env var
-        if config.cluster_id is None or config.mcp_profile is None:
-            config._load_from_databrickscfg()
+            # Load from databrickscfg if fields not set by env var
+            if config.cluster_id is None or config.mcp_profile is None:
+                config._load_from_databrickscfg()
 
-        # Load from project-local routing config if fields still not set
-        if config.cluster_id is None or config.mcp_profile is None:
-            project_config = cls._find_project_config_json()
-            if project_config is not None:
-                config._load_from_project_config_json(project_config)
+            # Load from project-local routing config if fields still not set
+            if config.cluster_id is None or config.mcp_profile is None:
+                project_config = cls._find_project_config_json()
+                if project_config is not None:
+                    config._load_from_project_config_json(project_config)
 
         # Search for pyproject.toml if not explicitly provided
         if config_path is None:

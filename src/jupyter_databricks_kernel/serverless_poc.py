@@ -6,7 +6,6 @@ provide Workspace Files readback and one persistent remote Python session.
 
 from __future__ import annotations
 
-import hashlib
 import os
 import re
 import unicodedata
@@ -15,6 +14,7 @@ from pathlib import Path, PurePosixPath
 from typing import Protocol
 from urllib.parse import urlsplit
 
+from ._serverless_worker import snapshot_digest
 from .config import Config
 from .sync import FileSync
 
@@ -114,18 +114,38 @@ class Snapshot:
     snapshot_id: str
 
     @classmethod
-    def capture(cls, selector: FileSync) -> Snapshot:
+    def capture(
+        cls, selector: FileSync, *, excluded_paths: tuple[Path, ...] = ()
+    ) -> Snapshot:
         """Freeze selected bytes, applying the classic selection and size rules."""
         if not selector.config.sync.enabled:
             raise PoCError("File sync must be enabled for this PoC")
-        root = selector._get_source_path().resolve()
+        source = selector._get_source_path()
+        root = source.resolve()
         if not root.is_dir():
             raise PoCError("Source directory is missing")
+        excluded = tuple(path.resolve() for path in excluded_paths)
+
+        def is_private(path: Path) -> bool:
+            return any(path.is_relative_to(private) for private in excluded)
+
+        if is_private(root):
+            raise PoCError("The source directory is reserved for local configuration")
         for directory, dirs, filenames in os.walk(root):
+            dirs[:] = [name for name in dirs if not is_private(Path(directory) / name)]
             for name in (*dirs, *filenames):
-                if (Path(directory) / name).is_symlink():
+                candidate = Path(directory) / name
+                if (
+                    not is_private(candidate)
+                    and not selector._should_exclude(candidate, root)
+                    and candidate.is_symlink()
+                ):
                     raise PoCError(f"Symlink in source: {name}")
-        paths = selector._get_all_files()
+        paths = [
+            path
+            for path in selector._get_all_files()
+            if not is_private(root / path.relative_to(source))
+        ]
         selector._validate_sizes(paths, root)
         files: dict[str, bytes] = {}
         folded: set[str] = set()
@@ -153,11 +173,7 @@ class Snapshot:
             if _looks_sensitive(name, data):
                 raise PoCError(f"Unreviewed credential candidate: {name}")
             files[name] = data
-        digest = hashlib.sha256()
-        for name, data in sorted(files.items()):
-            digest.update(name.encode("utf-8") + b"\0" + len(data).to_bytes(8, "big"))
-            digest.update(data)
-        return cls(files, digest.hexdigest())
+        return cls(files, snapshot_digest(files))
 
 
 def _looks_sensitive(name: str, data: bytes) -> bool:

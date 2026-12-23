@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
+import subprocess
 import sys
 import warnings
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -93,7 +95,7 @@ def test_kernel_startup_calls_warning(monkeypatch: pytest.MonkeyPatch) -> None:
     with patch("jupyter_databricks_kernel.kernel.warn_if_python_311") as mock_warn:
         _make_kernel()
 
-    mock_warn.assert_called_once_with()
+    mock_warn.assert_called_once_with(for_notebook=True)
 
 
 def test_runner_startup_calls_warning() -> None:
@@ -153,3 +155,109 @@ def test_kernel_shows_no_notice_on_python_312(
     asyncio.run(kernel.do_execute("1 + 1", False))
 
     assert _notice_calls(kernel) == []
+
+
+@pytest.mark.parametrize(
+    ("filter_action", "expected_notices"),
+    [("ignore", 0), ("default", 1), ("error", 0)],
+)
+def test_notebook_respects_python_warning_filter(
+    monkeypatch: pytest.MonkeyPatch, filter_action: str, expected_notices: int
+) -> None:
+    monkeypatch.setattr(sys, "version_info", PY311)
+    with warnings.catch_warnings(record=True) as startup:
+        warnings.simplefilter(filter_action, FutureWarning)
+        kernel = _make_kernel()
+        kernel._initialize = MagicMock(return_value=False)  # type: ignore[method-assign]
+        asyncio.run(kernel.do_execute("1", silent=True))
+        assert _notice_calls(kernel) == []
+        asyncio.run(kernel.do_execute("2", silent=False))
+        asyncio.run(kernel.do_execute("3", silent=False))
+
+    assert len(startup) == expected_notices
+    assert len(_notice_calls(kernel)) == expected_notices
+
+
+@pytest.mark.parametrize(
+    ("filter_action", "expected_notices"),
+    [("default", 1), ("once", 1), ("always", 2)],
+)
+def test_notebook_retains_warning_repeat_rules(
+    monkeypatch: pytest.MonkeyPatch, filter_action: str, expected_notices: int
+) -> None:
+    monkeypatch.setattr(sys, "version_info", PY311)
+    with warnings.catch_warnings(record=True) as startup:
+        warnings.simplefilter(filter_action, FutureWarning)
+        kernels = [_make_kernel(), _make_kernel()]
+
+    for kernel in kernels:
+        kernel._initialize = MagicMock(return_value=False)  # type: ignore[method-assign]
+        asyncio.run(kernel.do_execute("1", silent=False))
+
+    assert len(startup) == expected_notices
+    assert sum(len(_notice_calls(kernel)) for kernel in kernels) == expected_notices
+
+
+def test_notebook_respects_pythonwarnings_in_subprocess() -> None:
+    script = """
+import asyncio
+import sys
+from unittest.mock import MagicMock, patch
+from jupyter_databricks_kernel.kernel import DatabricksKernel
+
+with (
+    patch.object(sys, "version_info", (3, 11, 9, "final", 0)),
+    patch("jupyter_databricks_kernel.kernel.Config"),
+):
+    kernel = DatabricksKernel()
+kernel.iopub_socket = MagicMock()
+kernel.send_response = MagicMock()
+kernel._initialize = MagicMock(return_value=False)
+asyncio.run(kernel.do_execute("1", silent=False))
+notices = kernel.send_response.call_args_list
+assert not any("FutureWarning" in str(call) for call in notices)
+"""
+    # The child receives only the fixed interpreter and inline test fixture.
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-B", "-c", script],
+        env={
+            **os.environ,
+            "PYTHONWARNINGS": "ignore::FutureWarning",
+            "JUPYTER_DATABRICKS_KERNEL_BACKEND": "classic",
+        },
+        check=True,
+        capture_output=True,
+        text=True,
+        timeout=15,
+    )
+    assert "Python 3.11 support in jupyter-databricks-kernel" not in result.stderr
+
+
+def test_serverless_notice_reaches_first_visible_cell(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(sys, "version_info", PY311)
+    monkeypatch.setenv("JUPYTER_DATABRICKS_KERNEL_BACKEND", "serverless-ssh")
+    with (
+        patch("jupyter_databricks_kernel.kernel.ServerlessSSHExecutor") as backend,
+        pytest.warns(FutureWarning),
+    ):
+
+        async def execute(code, *, on_progress, include_table):
+            if on_progress is not None:
+                on_progress("Fixture progress")
+            return {"value": "42"}
+
+        backend.return_value.execute = AsyncMock(side_effect=execute)
+        kernel = _make_kernel()
+
+    asyncio.run(kernel.do_execute("42", silent=True))
+    assert _notice_calls(kernel) == []
+    asyncio.run(kernel.do_execute("42", silent=False))
+    asyncio.run(kernel.do_execute("42", silent=False))
+
+    assert len(_notice_calls(kernel)) == 1
+    assert backend.return_value.execute.await_count == 3
+    assert isinstance(kernel.send_response, MagicMock)
+    kinds = [call.args[1] for call in kernel.send_response.call_args_list]
+    assert kinds.index("clear_output") < kinds.index("stream")

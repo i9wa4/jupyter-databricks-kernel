@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 import html
 import logging
+import os
 import threading
 import time
 import uuid
@@ -12,9 +14,10 @@ from typing import Any
 from ipykernel.kernelbase import Kernel
 
 from . import __version__
-from ._deprecation import python_311_message, warn_if_python_311
+from ._deprecation import warn_if_python_311
 from .config import Config
 from .executor import DatabricksExecutor
+from .serverless_ssh import BACKEND_ENV, SERVERLESS_SSH, ServerlessSSHExecutor
 from .sync import FileSync, SetupError
 
 logger = logging.getLogger(__name__)
@@ -40,15 +43,28 @@ class DatabricksKernel(Kernel):
     def __init__(self, **kwargs: Any) -> None:
         """Initialize the Databricks kernel."""
         super().__init__(**kwargs)
-        warn_if_python_311()
-        # Shown once in the notebook on the first executed cell (Python 3.11).
-        self._python_311_notice: str | None = python_311_message()
-        self._kernel_config = Config.load()
+        self._python_311_notice = warn_if_python_311(for_notebook=True)
         self._session_id = str(uuid.uuid4())[:8]
+        backend = os.environ.get(BACKEND_ENV, "classic")
+        if backend not in {"classic", SERVERLESS_SSH}:
+            raise ValueError(f"Unsupported kernel backend in {BACKEND_ENV}")
+        self._serverless: ServerlessSSHExecutor | None = None
+        if backend == SERVERLESS_SSH:
+            self._kernel_config = Config.load(load_classic=False)
+            self._serverless = ServerlessSSHExecutor(
+                self._kernel_config,
+                self._session_id,
+                kernel_session_id=self.session.session
+                if self.session is not None
+                else None,
+            )
+        else:
+            self._kernel_config = Config.load()
         self.executor: DatabricksExecutor | None = None
         self.file_sync: FileSync | None = None
         self._initialized = False
         self._last_cluster_zip_path: str | None = None
+        self._sync_recovery_pending = False
         self._spinner_index = 0
         self._progress_display_id: str | None = None
         self._driver_logs_url: str | None = None
@@ -104,31 +120,24 @@ class DatabricksKernel(Kernel):
         spinner = SPINNER_CHARS[self._spinner_index % len(SPINNER_CHARS)]
         self._spinner_index += 1
 
-        progress_text = f"{spinner} {message}"
+        self._send_classic_progress(f"{spinner} {message}")
 
-        # Use display_id for in-place updates (same as _send_progress)
-        # Include execution_count to make ID unique per cell execution
-        if not self._progress_display_id:
+    def _send_classic_progress(self, text: str) -> None:
+        update = self._progress_display_id is not None
+        if self._progress_display_id is None:
             self._progress_display_id = f"progress-{self.execution_count}"
-            self.send_response(
-                self.iopub_socket,
-                "display_data",
-                {
-                    "data": {"text/plain": progress_text},
-                    "metadata": {},
-                    "transient": {"display_id": self._progress_display_id},
-                },
-            )
-        else:
-            self.send_response(
-                self.iopub_socket,
-                "update_display_data",
-                {
-                    "data": {"text/plain": progress_text},
-                    "metadata": {},
-                    "transient": {"display_id": self._progress_display_id},
-                },
-            )
+        self._publish_progress(text, self._progress_display_id, update=update)
+
+    def _publish_progress(self, text: str, display_id: str, *, update: bool) -> None:
+        self.send_response(
+            self.iopub_socket,
+            "update_display_data" if update else "display_data",
+            {
+                "data": {"text/plain": text},
+                "metadata": {},
+                "transient": {"display_id": display_id},
+            },
+        )
 
     def _run_with_spinner(
         self,
@@ -183,7 +192,7 @@ class DatabricksKernel(Kernel):
             If sync was skipped, returns (True, 0.0, 0).
         """
         if self.file_sync is None or self.executor is None:
-            return True, 0.0, 0
+            return not self._sync_recovery_pending, 0.0, 0
         executor = self.executor
 
         try:
@@ -225,6 +234,7 @@ class DatabricksKernel(Kernel):
                 on_progress=sync_progress,
                 execute_setup=execute_setup,
             )
+            self._sync_recovery_pending = False
             if stats is None:
                 logger.debug("File sync skipped: no changes detected")
                 return True, 0.0, 0
@@ -256,24 +266,34 @@ class DatabricksKernel(Kernel):
                 "stream",
                 {"name": "stderr", "text": f"✗ Sync failed: {e}\n"},
             )
-            # Continue execution even if sync fails
-            return True, 0.0, 0
+            return not self._sync_recovery_pending, 0.0, 0
+        finally:
+            if self._sync_recovery_pending:
+                # Upload can succeed before setup fails. Keep the next sync required.
+                self.file_sync.invalidate_context_setup()
 
-    def _handle_reconnection(self) -> None:
-        """Handle session reconnection.
+    def _handle_reconnection(
+        self, *, defer_setup: bool = False, silent: bool = False
+    ) -> None:
+        """Notify about state loss and restore setup when the outcome is known."""
+        logger.info("Session reconnected")
+        self._sync_info = None
+        if not silent:
+            self.send_response(
+                self.iopub_socket,
+                "stream",
+                {
+                    "name": "stderr",
+                    "text": "Session reconnected. Variables have been reset.\n",
+                },
+            )
 
-        Re-runs the setup code to restore sys.path and notifies the user.
-        """
-        logger.info("Session reconnected, restoring sys.path")
-        # Notify user about reconnection
-        self.send_response(
-            self.iopub_socket,
-            "stream",
-            {
-                "name": "stderr",
-                "text": "Session reconnected. Variables have been reset.\n",
-            },
-        )
+        if defer_setup:
+            self._last_cluster_zip_path = None
+            if self.file_sync is not None:
+                self.file_sync.invalidate_context_setup()
+                self._sync_recovery_pending = True
+            return
 
         # Re-run setup code if we have synced files before
         if self.file_sync and self._last_cluster_zip_path and self.executor:
@@ -342,34 +362,7 @@ class DatabricksKernel(Kernel):
         if self._driver_logs_url:
             lines.append(f"  Driver logs: {self._driver_logs_url}")
 
-        progress_text = "\n".join(lines)
-
-        # Use display_id for in-place updates
-        # First call creates the display, subsequent calls update it
-        # Include execution_count to make ID unique per cell execution
-        if not self._progress_display_id:
-            self._progress_display_id = f"progress-{self.execution_count}"
-            # First display - create it
-            self.send_response(
-                self.iopub_socket,
-                "display_data",
-                {
-                    "data": {"text/plain": progress_text},
-                    "metadata": {},
-                    "transient": {"display_id": self._progress_display_id},
-                },
-            )
-        else:
-            # Update existing display
-            self.send_response(
-                self.iopub_socket,
-                "update_display_data",
-                {
-                    "data": {"text/plain": progress_text},
-                    "metadata": {},
-                    "transient": {"display_id": self._progress_display_id},
-                },
-            )
+        self._send_classic_progress("\n".join(lines))
 
     def _format_time(self, seconds: float) -> str:
         """Format time in seconds to human-readable string.
@@ -411,6 +404,18 @@ class DatabricksKernel(Kernel):
 
         return "\n".join(lines)
 
+    def _show_python_311_notice(self) -> None:
+        if self._python_311_notice is not None:
+            self.send_response(
+                self.iopub_socket,
+                "stream",
+                {
+                    "name": "stderr",
+                    "text": f"FutureWarning: {self._python_311_notice}\n",
+                },
+            )
+            self._python_311_notice = None
+
     async def do_execute(
         self,
         code: Any,
@@ -445,17 +450,11 @@ class DatabricksKernel(Kernel):
                 "user_expressions": {},
             }
 
-        # Show the Python 3.11 deprecation notice once, on the first cell
-        if self._python_311_notice is not None and not silent:
-            self.send_response(
-                self.iopub_socket,
-                "stream",
-                {
-                    "name": "stderr",
-                    "text": f"FutureWarning: {self._python_311_notice}\n",
-                },
-            )
-            self._python_311_notice = None
+        if self._serverless is not None:
+            return await self._execute_serverless(str(code), silent)
+
+        if not silent:
+            self._show_python_311_notice()
 
         # Initialize on first execution
         if not self._initialize():
@@ -488,10 +487,11 @@ class DatabricksKernel(Kernel):
             )
             exec_elapsed = time.time() - exec_start_time
 
-            # Handle reconnection: re-run setup code and notify user
             if result.reconnected:
-                logger.debug("Execution triggered reconnection")
-                self._handle_reconnection()
+                if result.outcome_unknown or result.submission_rejected:
+                    self._handle_reconnection(defer_setup=True, silent=bool(silent))
+                else:
+                    self._handle_reconnection()
 
             logger.debug("Execution completed: status=%s", result.status)
 
@@ -559,13 +559,16 @@ class DatabricksKernel(Kernel):
                 # Handle error
                 error_msg = result.error or "Unknown error"
                 traceback = result.traceback or []
+                ename = (
+                    "UnknownExecution" if result.outcome_unknown else "ExecutionError"
+                )
 
                 if not silent:
                     self.send_response(
                         self.iopub_socket,
                         "error",
                         {
-                            "ename": "ExecutionError",
+                            "ename": ename,
                             "evalue": error_msg,
                             "traceback": traceback,
                         },
@@ -573,7 +576,7 @@ class DatabricksKernel(Kernel):
                 return {
                     "status": "error",
                     "execution_count": self.execution_count,
-                    "ename": "ExecutionError",
+                    "ename": ename,
                     "evalue": error_msg,
                     "traceback": traceback,
                 }
@@ -598,6 +601,143 @@ class DatabricksKernel(Kernel):
                 "evalue": error_msg,
                 "traceback": [error_msg],
             }
+
+    async def _execute_serverless(self, code: str, silent: bool) -> dict[str, Any]:
+        assert self._serverless is not None
+        loop = asyncio.get_running_loop()
+        started = loop.time()
+        display_id = f"progress-{uuid.uuid4().hex}"
+        timer: asyncio.TimerHandle | None = None
+        stage = ""
+        updates = 0
+        finished = False
+
+        def tick() -> None:
+            nonlocal timer, updates
+            if finished:
+                return
+            spinner = SPINNER_CHARS[updates % len(SPINNER_CHARS)]
+            self._publish_progress(
+                f"{spinner} {stage} | {loop.time() - started:.1f}s",
+                display_id,
+                update=updates > 0,
+            )
+            updates += 1
+            timer = loop.call_later(0.5, tick)
+
+        def show_progress(message: str) -> None:
+            nonlocal stage
+            if finished:
+                return
+            if timer is not None:
+                timer.cancel()
+            stage = message
+            tick()
+
+        try:
+            result = await self._serverless.execute(
+                code,
+                on_progress=None if silent else show_progress,
+                include_table=not silent,
+            )
+        except Exception as error:
+            result = {
+                "error": {
+                    "ename": type(error).__name__,
+                    "evalue": str(error),
+                    "traceback": [],
+                }
+            }
+        finally:
+            finished = True
+            if timer is not None:
+                timer.cancel()
+            if updates:
+                # Only the progress display has been sent so far for this cell.
+                self.send_response(self.iopub_socket, "clear_output", {"wait": False})
+        if not silent:
+            self._show_python_311_notice()
+            for name in ("stdout", "stderr"):
+                if result.get(name):
+                    self.send_response(
+                        self.iopub_socket,
+                        "stream",
+                        {"name": name, "text": result[name]},
+                    )
+        if "error" in result:
+            if not silent:
+                self.send_response(self.iopub_socket, "error", result["error"])
+            return {
+                "status": "error",
+                "execution_count": self.execution_count,
+                **result["error"],
+            }
+        if not silent and "value" in result:
+            data = {"text/plain": result["value"]}
+            if (table := result.get("table")) is not None:
+                if (rendered := self._render_table_preview(table)) is not None:
+                    data["text/html"] = rendered
+            self.send_response(
+                self.iopub_socket,
+                "execute_result",
+                {
+                    "execution_count": self.execution_count,
+                    "data": data,
+                    "metadata": {},
+                },
+            )
+        return {
+            "status": "ok",
+            "execution_count": self.execution_count,
+            "payload": [],
+            "user_expressions": {},
+        }
+
+    def _render_table_preview(self, table: dict[str, Any]) -> str | None:
+        columns, rows = table["columns"], table["rows"]
+        schema = [{"name": label} for label in columns]
+        limit = 256 * 1024
+
+        def render(count: int) -> str:
+            markup = self._generate_html_table(rows[:count], schema)
+            if table["truncated"] or count < len(rows):
+                markup += (
+                    f"<p>Table preview truncated ({count} of "
+                    f"{table['total_rows']} rows, "
+                    f"{len(columns)} of {table['total_columns']} columns).</p>"
+                )
+            return markup
+
+        try:
+            full = render(len(rows))
+            if len(full.encode("utf-8")) <= limit:
+                return full
+            # The escape expansion depends on the actual cells. Keep the largest
+            # leading subset, including its final truncation annotation.
+            low, high = 1, len(rows) - 1
+            best = None
+            while low <= high:
+                middle = (low + high) // 2
+                candidate = render(middle)
+                if len(candidate.encode("utf-8")) <= limit:
+                    best = candidate
+                    low = middle + 1
+                else:
+                    high = middle - 1
+            return best
+        except UnicodeEncodeError:
+            return None
+
+    async def interrupt_request(self, stream: Any, ident: Any, parent: Any) -> None:
+        """Disconnect the Serverless worker for an in-flight interrupt."""
+        if self._serverless is None:
+            await super().interrupt_request(stream, ident, parent)
+            return
+        self._serverless.interrupt()
+        if self.session is not None:
+            self.session.send(
+                stream, "interrupt_reply", {"status": "ok"}, parent, ident=ident
+            )
 
     def _parse_data_url(self, data_url: str) -> tuple[str | None, str | None]:
         """Parse a Data URL into MIME type and base64 data.
@@ -669,6 +809,9 @@ class DatabricksKernel(Kernel):
             Shutdown result dictionary.
         """
         logger.info("Shutting down kernel: restart=%s", restart)
+        if self._serverless is not None:
+            await self._serverless.close()
+            return {"status": "ok", "restart": restart}
         if restart:
             # On restart, keep the execution context alive for session continuity
             # Only reset the initialized flag so we can re-initialize on next execute
@@ -694,5 +837,6 @@ class DatabricksKernel(Kernel):
 
         self._initialized = False
         self._last_cluster_zip_path = None
+        self._sync_recovery_pending = False
         logger.debug("Kernel shutdown complete")
         return {"status": "ok", "restart": restart}

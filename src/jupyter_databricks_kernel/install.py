@@ -7,9 +7,14 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any, TypedDict
+
+from .serverless_poc import PoCError
+from .serverless_profile import confirm_binding
+from .serverless_ssh import BACKEND_ENV, SERVERLESS_SSH
 
 KERNEL_NAME = "databricks"
-KERNEL_SPEC = {
+KERNEL_SPEC: dict[str, Any] = {
     "argv": [
         sys.executable,
         "-m",
@@ -22,30 +27,47 @@ KERNEL_SPEC = {
 }
 
 
-def install_kernel(user: bool = False, prefix: str | None = None) -> None:
+class _InstallOptions(TypedDict, total=False):
+    serverless_ssh: bool
+
+
+def install_kernel(
+    user: bool = False, prefix: str | None = None, *, serverless_ssh: bool = False
+) -> None:
     """Install the Databricks kernel spec.
 
     Args:
         user: Install to user directory (~/.local/share/jupyter/kernels/)
         prefix: Install to specific prefix (e.g., sys.prefix for venv)
+        serverless_ssh: Install the opt-in Serverless SSH kernelspec.
     """
     from jupyter_client.kernelspec import KernelSpecManager
 
+    name = KERNEL_NAME
+    spec = KERNEL_SPEC
+    if serverless_ssh:
+        name = "databricks-serverless-ssh"
+        spec = {
+            **KERNEL_SPEC,
+            "display_name": "Databricks Serverless SSH",
+            "interrupt_mode": "message",
+            "env": {BACKEND_ENV: SERVERLESS_SSH},
+        }
     with tempfile.TemporaryDirectory() as td:
         kernel_dir = Path(td)
         with open(kernel_dir / "kernel.json", "w") as f:
-            json.dump(KERNEL_SPEC, f, indent=2)
+            json.dump(spec, f, indent=2)
 
         ksm = KernelSpecManager()
         ksm.install_kernel_spec(
             str(kernel_dir),
-            kernel_name=KERNEL_NAME,
+            kernel_name=name,
             user=user,
             prefix=prefix,
         )
 
-    dest = ksm.get_kernel_spec(KERNEL_NAME).resource_dir
-    print(f"Installed kernelspec {KERNEL_NAME} in {dest}")
+    dest = ksm.get_kernel_spec(name).resource_dir
+    print(f"Installed kernelspec {name} in {dest}")
 
 
 def main() -> None:
@@ -67,15 +89,33 @@ def main() -> None:
         help="Install to a specific prefix",
     )
 
+    parser.add_argument(
+        "--serverless-ssh",
+        action="store_true",
+        help="Install the Serverless SSH kernel",
+    )
+    parser.add_argument(
+        "--profile", metavar="NAME", help="Existing workspace CLI OAuth profile"
+    )
     args = parser.parse_args()
+    if args.serverless_ssh:
+        if not args.profile:
+            parser.error("--serverless-ssh requires --profile NAME")
+        try:
+            confirm_binding(args.profile)
+        except PoCError as error:
+            parser.error(str(error))
+    elif args.profile is not None:
+        parser.error("--profile requires --serverless-ssh")
+    kwargs: _InstallOptions = {"serverless_ssh": True} if args.serverless_ssh else {}
 
     if args.user:
-        install_kernel(user=True)
+        install_kernel(user=True, **kwargs)
     elif args.prefix:
-        install_kernel(prefix=args.prefix)
+        install_kernel(prefix=args.prefix, **kwargs)
     else:
         # Default: --sys-prefix
-        install_kernel(prefix=sys.prefix)
+        install_kernel(prefix=sys.prefix, **kwargs)
 
 
 if __name__ == "__main__":

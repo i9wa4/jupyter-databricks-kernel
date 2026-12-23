@@ -833,6 +833,10 @@ class FileSync:
 
         return files
 
+    def invalidate_context_setup(self) -> None:
+        """Require the next file sync to apply project setup in the new context."""
+        self._synced = False
+
     def needs_sync(self) -> bool:
         """Check if files need to be synchronized using hash-based detection.
 
