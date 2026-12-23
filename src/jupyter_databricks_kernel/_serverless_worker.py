@@ -369,7 +369,7 @@ def _restore_project(
 
 
 def _spark(host: str, principal_id: str) -> Any:
-    from databricks.connect import DatabricksSession
+    DatabricksSession = importlib.import_module("databricks.connect").DatabricksSession
     from databricks.sdk import WorkspaceClient
     from databricks.sdk.core import Config
 

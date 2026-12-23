@@ -7,13 +7,14 @@ import json
 import sys
 import tempfile
 from pathlib import Path
+from typing import Any, TypedDict
 
 from .serverless_poc import PoCError
 from .serverless_profile import confirm_binding
 from .serverless_ssh import BACKEND_ENV, SERVERLESS_SSH
 
 KERNEL_NAME = "databricks"
-KERNEL_SPEC = {
+KERNEL_SPEC: dict[str, Any] = {
     "argv": [
         sys.executable,
         "-m",
@@ -24,6 +25,10 @@ KERNEL_SPEC = {
     "display_name": "Databricks",
     "language": "python",
 }
+
+
+class _InstallOptions(TypedDict, total=False):
+    serverless_ssh: bool
 
 
 def install_kernel(
@@ -102,7 +107,7 @@ def main() -> None:
             parser.error(str(error))
     elif args.profile is not None:
         parser.error("--profile requires --serverless-ssh")
-    kwargs = {"serverless_ssh": True} if args.serverless_ssh else {}
+    kwargs: _InstallOptions = {"serverless_ssh": True} if args.serverless_ssh else {}
 
     if args.user:
         install_kernel(user=True, **kwargs)
