@@ -25,6 +25,8 @@ from databricks.sdk.service.compute import ResultType
 from . import __version__
 
 if TYPE_CHECKING:
+    from databricks.sdk.service._internal import Wait
+
     from .config import Config
 
 logger = logging.getLogger(__name__)
@@ -304,7 +306,7 @@ class DatabricksExecutor:
 
     def _submit_command(
         self, client: WorkspaceClient, code: str
-    ) -> compute.Wait[compute.CommandStatusResponse]:
+    ) -> Wait[compute.CommandStatusResponse]:
         try:
             waiter = client.command_execution.execute(
                 cluster_id=self.config.cluster_id,
