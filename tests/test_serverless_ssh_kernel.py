@@ -284,6 +284,10 @@ def project(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Project:
         "DATABRICKS_HOST": "https://example.invalid",
         "DATABRICKS_TOKEN": "ambient-secret",
         "DATABRICKS_BUNDLE_ENV": "ambient-target",
+        "PYTHONWARNINGS": (
+            "ignore:Python 3.11 support in jupyter-databricks-kernel:"
+            "FutureWarning:jupyter_databricks_kernel.kernel"
+        ),
         "TEST_SSH_AUDIT": str(audit),
         "TEST_SSH_FIXTURES": str(fixtures),
     }
@@ -473,6 +477,10 @@ def _cell_iopub(client: BlockingKernelClient, request: str) -> list[dict[str, An
 
 
 def test_serverless_progress_is_ephemeral_and_silent_is_quiet(project: Project) -> None:
+    project.env["PYTHONWARNINGS"] = (
+        "default:Python 3.11 support in jupyter-databricks-kernel:"
+        "FutureWarning:jupyter_databricks_kernel.kernel"
+    )
     manager = KernelManager(kernel_name="databricks-serverless-ssh")
     manager.start_kernel(cwd=str(project.root), env=project.env)
     client = manager.client()
@@ -489,6 +497,20 @@ def test_serverless_progress_is_ephemeral_and_silent_is_quiet(project: Project) 
         messages = _cell_iopub(client, request)
         reply = _shell_reply(client, request, "execute_reply", time.monotonic() + 5)
         assert reply["content"]["status"] == "ok"
+        notices = [
+            index
+            for index, message in enumerate(messages)
+            if message["msg_type"] == "stream"
+            and message["content"]["text"].startswith("FutureWarning: Python 3.11")
+        ]
+        if sys.version_info < (3, 12):
+            assert len(notices) == 1
+            assert messages[notices[0] - 1]["msg_type"] == "clear_output"
+        else:
+            assert notices == []
+        messages = [
+            message for index, message in enumerate(messages) if index not in notices
+        ]
         kinds = [message["msg_type"] for message in messages]
         assert kinds[:3] == ["status", "execute_input", "display_data"]
         assert kinds[-5:] == [

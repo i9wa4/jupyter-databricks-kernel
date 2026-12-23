@@ -22,7 +22,13 @@ A Jupyter kernel for complete remote execution on Databricks clusters.
 
 ## 2. Requirements
 
-- Python 3.11 or later
+- Python 3.11 or later. Support for Python 3.11 ends in v2.0, planned for Q1
+  2027. On Python 3.11, the kernel and runner issue a startup `FutureWarning`.
+  The notebook shows it on the first non-silent cell if Python emits it.
+  `-W ignore::FutureWarning` or `PYTHONWARNINGS=ignore::FutureWarning`
+  suppresses the warning. When the active filter treats the warning as an error,
+  startup continues and the notice goes only to the logger. Upgrade to Python
+  3.12 or later to stop the warning.
 - Databricks workspace with authentication configured (supports Personal Access
   Token, OAuth M2M with Service Principal, etc.)
 - Classic all-purpose cluster

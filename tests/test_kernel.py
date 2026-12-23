@@ -422,6 +422,7 @@ class TestProgressDisplay:
         async def check():
             mock_kernel._serverless = MagicMock()
             mock_kernel._serverless.execute = execute
+            mock_kernel._python_311_notice = None
             result = await mock_kernel._execute_serverless("42", silent=False)
             assert result["status"] == "ok"
             await asyncio.sleep(0)
@@ -720,6 +721,7 @@ def test_classic_failed_submission_after_reconnect_defers_setup_to_next_cell(
     executor = DatabricksExecutor(config, client=client)
     executor.context_id = "old-context"
 
+    mock_kernel._python_311_notice = None
     mock_kernel._initialized = True
     mock_kernel.executor = executor
     file_sync = FileSync(config, session_id="test-session")

@@ -14,6 +14,7 @@ from typing import Any
 from ipykernel.kernelbase import Kernel
 
 from . import __version__
+from ._deprecation import warn_if_python_311
 from .config import Config
 from .executor import DatabricksExecutor
 from .serverless_ssh import BACKEND_ENV, SERVERLESS_SSH, ServerlessSSHExecutor
@@ -42,6 +43,7 @@ class DatabricksKernel(Kernel):
     def __init__(self, **kwargs: Any) -> None:
         """Initialize the Databricks kernel."""
         super().__init__(**kwargs)
+        self._python_311_notice = warn_if_python_311(for_notebook=True)
         self._session_id = str(uuid.uuid4())[:8]
         backend = os.environ.get(BACKEND_ENV, "classic")
         if backend not in {"classic", SERVERLESS_SSH}:
@@ -402,6 +404,18 @@ class DatabricksKernel(Kernel):
 
         return "\n".join(lines)
 
+    def _show_python_311_notice(self) -> None:
+        if self._python_311_notice is not None:
+            self.send_response(
+                self.iopub_socket,
+                "stream",
+                {
+                    "name": "stderr",
+                    "text": f"FutureWarning: {self._python_311_notice}\n",
+                },
+            )
+            self._python_311_notice = None
+
     async def do_execute(
         self,
         code: Any,
@@ -438,6 +452,9 @@ class DatabricksKernel(Kernel):
 
         if self._serverless is not None:
             return await self._execute_serverless(str(code), silent)
+
+        if not silent:
+            self._show_python_311_notice()
 
         # Initialize on first execution
         if not self._initialize():
@@ -639,6 +656,7 @@ class DatabricksKernel(Kernel):
                 # Only the progress display has been sent so far for this cell.
                 self.send_response(self.iopub_socket, "clear_output", {"wait": False})
         if not silent:
+            self._show_python_311_notice()
             for name in ("stdout", "stderr"):
                 if result.get(name):
                     self.send_response(
