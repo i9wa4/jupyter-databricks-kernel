@@ -101,3 +101,204 @@ retained_value=42
 spark_rows=5
 spark_sum=15
 ```
+
+## local-first
+
+[analysis.ipynb](./local-first/analysis.ipynb) is a notebook you edit locally
+and run on Databricks Serverless. It imports one module from
+`src/candidate/inputs/transform.py`, checks that the Python worker keeps that
+value between cells, and runs a small Spark query. The data is synthetic.
+
+### Set up Serverless SSH once
+
+Install Databricks CLI v1.30.0 and sign in with a workspace OAuth profile in a
+workspace that allows port forwarding to serverless compute. Then install the
+package in the same Python environment that runs Jupyter, and install the
+kernel from that environment. Confirm the workspace and user it shows before
+you answer `y`:
+
+```bash
+databricks auth login --host https://your-workspace-url --profile NAME
+python -m pip install jupyter-databricks-kernel
+python -m jupyter_databricks_kernel.install --serverless-ssh --profile NAME
+jupyter kernelspec list
+```
+
+`jupyter kernelspec list` should show `databricks-serverless-ssh`. If
+`databricks-serverless-ssh` is missing, check that the installer completed
+successfully and that `jupyter` and `jupyter execute` can see the installation
+directory. Run `jupyter --paths` to check where Jupyter looks for data files.
+See [Serverless SSH kernel](../README.md#serverless-ssh-kernel) for costs,
+cleanup and limits. The first cell can start billable compute.
+
+### Run the notebook from the standard Jupyter CLI
+
+Run these commands from the repository checkout root.
+
+1. Create a clean project directory and a separate directory for results. The
+   kernel finds the project root by looking for a `pyproject.toml` in parent
+   directories, so use a temporary location that has none above it. If your
+   `TMPDIR` is inside another project, set it to a clean location first. Keep
+   the output directory beside the project, outside the files the kernel
+   sends, so a result is never sent to the next run.
+
+   ```bash
+   work=$(mktemp -d)
+   mkdir "$work/project" "$work/outputs"
+   cp examples/local-first/analysis.ipynb "$work/project/"
+   cp -R examples/local-first/src "$work/project/"
+   cd "$work/project"
+   ```
+
+2. Run it with an explicit kernel and a new output name. Install `nbclient` in
+   the environment that provides `jupyter execute`.
+
+   ```bash
+   jupyter execute analysis.ipynb \
+     --kernel_name=databricks-serverless-ssh \
+     --output=../outputs/executed
+   ```
+
+   A relative `--output` is resolved from the notebook's directory and gets the
+   `.ipynb` suffix, so this writes `../outputs/executed.ipynb`. The first cell
+   can take a few minutes. nbclient 0.10.4 sets no default time limit for a
+   cell, and `--startup_timeout` limits only the start of the local Jupyter
+   kernel; the Serverless kernel applies its own limits.
+
+3. Check the exit code and stderr, then open the new file. Use a new name for
+   every run.
+
+### Change the module and run again
+
+```bash
+printf 'VALUE = 43\n' > src/candidate/inputs/transform.py
+jupyter execute analysis.ipynb \
+  --kernel_name=databricks-serverless-ssh \
+  --output=../outputs/executed-43
+```
+
+Each `jupyter execute` call starts a new Python worker, so the second run sees
+the edited file. After both runs exit with 0, open `executed.ipynb` and
+`executed-43.ipynb` and compare them: the first shows `imported_value=42` and
+`retained_value=42`, the second shows `43` for both, and both show
+`spark_rows=5` and `spark_sum=15`.
+
+### When a run fails
+
+Run without `--allow-errors` when you are checking for a failure. Three cases
+differ:
+
+- **A Python error in a cell** comes back from the worker as a definite
+  result. The run exits non-zero and shows the error; fix the source and run
+  again with a new output name.
+- **A failure before a cell is sent**, such as a synchronization failure, runs
+  no cell. The run exits non-zero and you can retry after fixing the cause.
+- **An unknown outcome** means a cell may have been sent and no definite reply
+  came back, for example when the connection drops. The kernel never replays a
+  cell. Check what the cell did before you retry on purpose, and restart an
+  interactive kernel to get a new worker.
+
+A new `jupyter execute` call already starts fresh. With nbclient 0.10.4 and a
+fresh destination, the Python-error and failed-synchronization cases (checked
+separately in #581 against synthetic stand-ins) wrote no output file, and an
+older file at the same path is not a result. The unknown-outcome case has not
+been exercised.
+
+### Use the same notebook interactively
+
+Open `analysis.ipynb` in Jupyter with the **Databricks Serverless SSH** kernel
+and run the two cells in order; they share one Python worker. Python keeps an
+imported module until you reload it, so replacing the source file does not
+change a module that is already imported. After you edit the module, a new cell
+can load the edit:
+
+```python
+import importlib
+from candidate.inputs import transform
+
+importlib.reload(transform)
+print(transform.VALUE)
+```
+
+Read the value as `transform.VALUE`; a name you imported earlier with
+`from candidate.inputs.transform import VALUE` keeps the old value until you
+import it again. The second cell of the notebook compares its retained value
+with the current one, so to run the notebook cells again after an edit, restart
+the kernel and run both cells. Reload behavior was checked only in separate
+local synthetic tests (#570), not through this notebook or on a real workspace.
+
+### Prompt for a coding agent
+
+```text
+Work in this project directory only. Edit src/candidate/inputs/transform.py
+or analysis.ipynb. Then run, from the project directory:
+jupyter execute analysis.ipynb --kernel_name=databricks-serverless-ssh --output=../outputs/agent-run-1
+For each later run, change the name to agent-run-2, agent-run-3 and so on, so
+every run writes a new file, and never use --allow-errors. Check the exit code,
+stderr and that the new file exists. If a cell may have been sent and no
+definite reply came back, do not retry: report the outcome as unknown, check
+what the cell did, and restart the kernel.
+Do not write results inside the project.
+```
+
+### When to choose something else
+
+- **Classic cluster:** you need an existing all-purpose cluster or your
+  workspace does not offer Serverless SSH. Install the default kernel
+  (`python -m jupyter_databricks_kernel.install`), run
+  `databricks auth login --configure-cluster`, and select the **Databricks**
+  kernel (`--kernel_name=databricks`). The Classic kernel takes the cluster ID
+  from `DATABRICKS_CLUSTER_ID`, then from the active profile in
+  `~/.databrickscfg`, then from `.databricks/jupyter-databricks-kernel.json`;
+  the active profile is `DATABRICKS_CONFIG_PROFILE` or `DEFAULT`. See
+  [Cluster ID](../README.md#41-cluster-id). This example is not tested on
+  Classic; a Serverless error never switches to Classic.
+- **Databricks Connect:** you want to debug general Python locally and run Spark
+  plans and UDFs on Databricks
+  ([docs](https://docs.databricks.com/aws/en/dev-tools/databricks-connect/)).
+- **Declarative Automation Bundles:** you want to define project resources and
+  repeatable deployments; `bundle sync` can copy uncommitted local changes one
+  way to a workspace target
+  ([docs](https://docs.databricks.com/aws/en/dev-tools/bundles/)).
+- **Remote SSH:** you want an IDE or terminal on a remote workspace directory
+  and Python environment
+  ([docs](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel)).
+
+### What has been checked
+
+The notebook has been run twice on a real Serverless workspace, with the
+published kernel 1.6.0 and Databricks CLI v1.30.0, each time through the
+standard `jupyter execute` command from a clean project directory:
+
+```bash
+jupyter execute analysis.ipynb \
+  --kernel_name=databricks-serverless-ssh \
+  --output=../outputs/executed \
+  --timeout=240 --startup_timeout=60
+```
+
+The first run used `VALUE = 42`. The second run used a new kernel, a fresh copy
+of the project with the same notebook bytes and only the module changed to
+`VALUE = 43`, and `--output=../outputs/executed-43`. Both runs exited normally
+with 0 and wrote a new notebook, `executed.ipynb` and `executed-43.ipynb`. The
+saved notebooks held the expected output of both cells in each run
+(`imported_value=42` then `43`, `worker_reused=true`, `retained_value=42` then
+`43`, and in both runs `spark_rows=5` and `spark_sum=15`), and the input files
+were unchanged. The notebook code does not change `sys.path`. Its first cell
+asserts that the worker interpreter equals `DATABRICKS_VIRTUAL_ENV` and that the
+module is imported from `src/candidate/inputs/transform.py`; both assertions
+held in both runs. What happened to the remote server and its jobs afterwards
+was not measured.
+
+Separately, two synthetic nbclient 0.10.4 runs used identical notebook bytes,
+the same module path (`src/candidate/inputs/transform.py`) and the same kernel
+name, with the module at `VALUE = 42` in the first run and `VALUE = 43` in the
+second, saved between them in the same project. They ran against stand-ins for
+the Databricks CLI, SSH worker and Spark with
+`--timeout=25 --startup_timeout=15`: both exited 0, the input notebook was
+unchanged, and the outputs were written outside the project.
+
+Not checked: the install steps above run end to end as written, the edit made
+in place in the same project on a real workspace, reload inside a running
+session through this notebook, remote server shutdown and the state of its
+jobs, an editor UI, saved rich output and the Classic route.
