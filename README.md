@@ -63,6 +63,10 @@ Then choose one route. Neither route falls back to the other.
   [Serverless SSH kernel](#serverless-ssh-kernel); a notebook you can run from
   the standard Jupyter CLI is in
   [examples/README.md#local-first](./examples/README.md#local-first).
+  Version 1.6.0 shows a bounded pandas table as HTML with a `text/plain`
+  fallback ([#575][pandas-table-output]). Rich output from real Spark results
+  and images is not verified, and the example does not check saved rich
+  output.
 
 - **Classic.** Follow the steps below. The default
   `uv run python -m jupyter_databricks_kernel.install` installs only the
@@ -212,6 +216,7 @@ through 9 (small). If unset, Python's `zipfile` default is used.
 [sdk-auth]: https://docs.databricks.com/en/dev-tools/sdk-python.html#authentication
 [vscode-jupyter]: https://marketplace.visualstudio.com/items?itemName=ms-toolsai.jupyter
 [serverless-port-forwarding]: https://docs.databricks.com/aws/en/admin/workspace-settings/port-forwarding-serverless
+[pandas-table-output]: https://github.com/i9wa4/jupyter-databricks-kernel/issues/575
 
 ## 5. CLI Execution
 
@@ -549,7 +554,7 @@ client disconnects.
 
 This release supports one ordinary notebook shell and one cell at a time.
 Plain Python cells return text, Python errors and printed output. Very large
-output, result representations and tracebacks are truncated. Interactive
-input, IPython magics and rich display are outside this release's scope.
+output, result representations and tracebacks are truncated. Interactive input
+and IPython magics are outside this release's scope.
 If a cell is interrupted after possible dispatch, its outcome is unknown.
 Restart the kernel to create a new worker. Cells are never replayed.
