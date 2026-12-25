@@ -31,14 +31,50 @@ A Jupyter kernel for complete remote execution on Databricks clusters.
   3.12 or later to stop the warning.
 - Databricks workspace with authentication configured (supports Personal Access
   Token, OAuth M2M with Service Principal, etc.)
-- Classic all-purpose cluster
+- A compute route (choose one):
+  - Serverless SSH (opt-in): Databricks CLI v1.30.0 on `PATH`, a named direct
+    workspace OAuth user-to-machine profile, and a workspace that allows
+    [port forwarding to serverless compute][serverless-port-forwarding].
+    No cluster ID.
+  - Classic: an all-purpose cluster.
 
 ## 3. Quick Start
 
-1. Install the kernel:
+Install the package first, in your project or in the Python environment that
+runs Jupyter:
+
+```bash
+uv add jupyter-databricks-kernel
+```
+
+Then choose one route. Neither route falls back to the other.
+
+- **Serverless SSH (opt-in).** Install the Databricks CLI v1.30.0 and sign in
+  with `databricks auth login --host https://your-workspace-url --profile NAME`.
+  Then run
+
+  ```bash
+  uv run python -m jupyter_databricks_kernel.install \
+    --serverless-ssh --profile NAME
+  ```
+
+  Confirm the workspace and user it shows before you answer `y`, then select
+  **Databricks Serverless SSH**. Costs and limits are in
+  [Serverless SSH kernel](#serverless-ssh-kernel); a notebook you can run from
+  the standard Jupyter CLI is in
+  [examples/README.md#local-first](./examples/README.md#local-first).
+  Version 1.6.0 shows a bounded pandas table as HTML with a `text/plain`
+  fallback ([#575][pandas-table-output]). Rich output from real Spark results
+  and images is not verified, and the example does not check saved rich
+  output.
+
+- **Classic.** Follow the steps below. The default
+  `uv run python -m jupyter_databricks_kernel.install` installs only the
+  Classic **Databricks** kernel.
+
+1. Install the Classic kernel:
 
    ```bash
-   uv add jupyter-databricks-kernel
    uv run python -m jupyter_databricks_kernel.install
    ```
 
@@ -179,6 +215,8 @@ through 9 (small). If unset, Python's `zipfile` default is used.
 
 [sdk-auth]: https://docs.databricks.com/en/dev-tools/sdk-python.html#authentication
 [vscode-jupyter]: https://marketplace.visualstudio.com/items?itemName=ms-toolsai.jupyter
+[serverless-port-forwarding]: https://docs.databricks.com/aws/en/admin/workspace-settings/port-forwarding-serverless
+[pandas-table-output]: https://github.com/i9wa4/jupyter-databricks-kernel/issues/575
 
 ## 5. CLI Execution
 
@@ -399,8 +437,12 @@ choose one source of truth in the companion server.
 
 ## 8. Known Limitations
 
-- Serverless compute is not supported for the current kernel backend
-  (Command Execution API limitation). See the
+- Serverless compute is not supported by the Classic Command Execution
+  backend (Command Execution API limitation). That backend serves the
+  `databricks` kernel and the `databricks-run` runner, so
+  `databricks-run --serverless` still fails fast. The opt-in
+  [Serverless SSH kernel](#serverless-ssh-kernel) is a separate kernelspec and
+  does not change the runner. See the
   [serverless execution backend investigation](./docs/serverless-execution-backend.md)
   for the current recommendation and possible complementary backend paths.
 - `input()` and interactive prompts do not work
@@ -474,6 +516,28 @@ missing or expired, sign in from your terminal and rerun setup.
 databricks auth login --host https://your-workspace-url --profile NAME
 ```
 
+Selected local setup messages:
+
+| Message | What to do |
+| --- | --- |
+| Install Databricks CLI v1.30.0 and rerun Serverless SSH setup | Make Databricks CLI v1.30.0 available on `PATH`, then rerun the install command. |
+| Run `databricks auth login ...` in your terminal, then rerun setup | Run the printed command, then rerun the install command. |
+| Use an existing direct workspace CLI OAuth profile | Use a named profile for a direct workspace: OAuth user sign-in and an HTTPS workspace host. |
+| Run the install command in a terminal to confirm this profile | Rerun it in an interactive terminal and answer `y` only after the workspace and user it shows are correct. |
+| Run the install command to configure the Serverless SSH kernel | The saved binding is missing or invalid; rerun setup. |
+
+The kernel can report `Serverless SSH failed before cell dispatch` when a
+failure prevents the cell from being sent. The SSH CLI's stderr is suppressed,
+so this message may omit the provider's reason. If the tunnel cannot open, ask
+whether account and workspace policy allow port forwarding. To use Classic
+instead, select the **Databricks** kernel yourself; the kernel never falls back
+to Classic.
+
+If the cell may have been sent and no definitive reply arrived, the kernel can
+report `Cell outcome is UNKNOWN after dispatch; restart the kernel`. It never
+replays the cell. Check its effects before retrying and restart the
+interactive kernel to get a new worker.
+
 Open the notebook from a project directory approved for transfer. The first
 code cell opens the connection and may take a few minutes. Each subsequent
 cell uses the same Python worker and Spark session. The kernel copies selected
@@ -490,7 +554,7 @@ client disconnects.
 
 This release supports one ordinary notebook shell and one cell at a time.
 Plain Python cells return text, Python errors and printed output. Very large
-output, result representations and tracebacks are truncated. Interactive
-input, IPython magics and rich display are outside this release's scope.
+output, result representations and tracebacks are truncated. Interactive input
+and IPython magics are outside this release's scope.
 If a cell is interrupted after possible dispatch, its outcome is unknown.
 Restart the kernel to create a new worker. Cells are never replayed.
