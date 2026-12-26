@@ -24,15 +24,6 @@ updates:
     cooldown:
       default-days: 7
     groups:
-      auto-patch:
-        patterns:
-          - "mypy"
-          - "pytest"
-          - "pytest-cov"
-          - "ruff"
-          - "ty"
-        update-types:
-          - "patch"
       uv:
         patterns:
           - "*"
