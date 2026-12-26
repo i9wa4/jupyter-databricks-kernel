@@ -17,7 +17,9 @@ jupyter-databricks-kernel!
 nix develop
 ```
 
-This installs all tools, syncs dependencies, and sets up
+For Markdown, run `nix fmt` for rumdl and `nix flake check` for the mdfmt hook.
+
+`nix develop` installs all tools, syncs dependencies, and sets up
 pre-commit hooks automatically.
 
 ### 1.3. Without Nix
@@ -35,12 +37,12 @@ uv run pytest
 
 ### 1.4. Available Commands
 
-| Command              | Description          |
-| -------------------- | -------------------- |
-| `uv sync`            | Sync dependencies    |
-| `uv run pytest`      | Run tests            |
-| `uv run mypy src`    | Type check           |
-| `uv run jupyter-lab` | Start JupyterLab     |
+| Command              | Description       |
+| -------------------- | ----------------- |
+| `uv sync`            | Sync dependencies |
+| `uv run pytest`      | Run tests         |
+| `uv run mypy src`    | Type check        |
+| `uv run jupyter-lab` | Start JupyterLab  |
 
 ### 1.5. Dependency Freshness Policy
 
@@ -80,12 +82,12 @@ src/jupyter_databricks_kernel/
 └── config.py      # Configuration loading and validation
 ```
 
-| Module      | Description                                             |
-| ----------- | ------------------------------------------------------- |
-| kernel.py   | Kernel lifecycle, file sync, result formatting          |
-| executor.py | Command Execution API, context management, reconnection |
+| Module      | Description                                                        |
+| ----------- | ------------------------------------------------------------------ |
+| kernel.py   | Kernel lifecycle, file sync, result formatting                     |
+| executor.py | Command Execution API, context management, reconnection            |
 | sync.py     | File collection, hash-based change detection, Command API transfer |
-| config.py   | Environment variables, YAML config, validation          |
+| config.py   | Environment variables, YAML config, validation                     |
 
 ## 3. Code Style
 
@@ -228,9 +230,11 @@ Development versions will show a version like
 
 ### 7.3. Review Process
 
-- PRs require at least one approval before merging
+- Wait for CI to pass and resolve review conversations before merging
 - Address reviewer feedback promptly
 - Keep PRs focused on a single concern
+
+For publication, follow [Releasing](RELEASING.md).
 
 ## 8. Issue Reporting
 

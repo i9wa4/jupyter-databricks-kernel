@@ -5,14 +5,14 @@ modules, run Python and Spark on Databricks, and keep the executed notebook
 locally. Your editor and agent work from the local project. The kernel
 synchronizes project files and executes cells on remote compute.
 
-## Set up the kernel
+## 1. Set up the kernel
 
 For Serverless SSH, use Databricks CLI v1.30.0, an existing workspace OAuth
 profile, and a workspace that allows Serverless SSH port forwarding. Install the
 kernel in the environment you use for local Jupyter, then register the
 Serverless SSH kernelspec for the named profile. Confirm the workspace and user
-when prompted. [Serverless SSH kernel setup](../README.md#serverless-ssh-kernel)
-·
+when prompted.
+[Serverless SSH kernel setup](../README.md#13-serverless-ssh-kernel) ·
 [Databricks SSH requirements](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel)
 
 The first cell can start an internal bootstrap job and incur compute charges.
@@ -22,7 +22,7 @@ idle termination. The kernel requests a one-hour server lifetime and a
 30-second shutdown delay after the last client disconnects. Compute can keep
 incurring charges while the tunnel runs. The CLI may retain workspace files
 and key metadata for the connection.
-[Serverless SSH lifecycle](../README.md#serverless-ssh-kernel) ·
+[Serverless SSH lifecycle](../README.md#13-serverless-ssh-kernel) ·
 [Databricks SSH costs and lifetime](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel#costs-and-maximum-lifetime)
 
 Choose the Classic `databricks` kernelspec if you use an authorized Classic
@@ -30,7 +30,7 @@ all-purpose cluster or Serverless SSH is unavailable in your workspace. Classic
 uses Command Execution and its own file synchronization path.
 [Classic setup](../README.md#3-quick-start)
 
-## Edit, run and inspect
+## 2. Edit, run and inspect
 
 1. Open a local project directory approved for transfer. Treat every file in
    that directory as eligible for upload. Keep credentials and local-only data
@@ -47,7 +47,7 @@ uses Command Execution and its own file synchronization path.
    was interrupted after possible dispatch, check whether it took effect before
    choosing a manual retry. Restarting the kernel gives you a fresh worker. It
    does not replay the cell.
-   [Serverless SSH recovery](../README.md#serverless-ssh-kernel) ·
+   [Serverless SSH recovery](../README.md#13-serverless-ssh-kernel) ·
    [Workflow acceptance criteria](https://github.com/i9wa4/jupyter-databricks-kernel/issues/581)
 
 For interactive work, open the same source notebook in your Jupyter client and
@@ -56,7 +56,7 @@ between cells. A separate CLI invocation starts a fresh kernel. In an active
 Python session, importing a module again can reuse the cached module. Update
 imported names explicitly when you reload a module.
 
-## Execution evidence
+## 3. Execution evidence
 
 With the published kernel v1.6.0 and Databricks CLI v1.30.0, standard
 `jupyter execute` ran both cells of the notebook. The kernel synchronized and
@@ -90,13 +90,13 @@ provider cleanup and charges.
 ·
 [Tunnel lifecycle](https://github.com/i9wa4/jupyter-databricks-kernel/issues/565)
 
-## Compare the alternatives
+## 4. Compare the alternatives
 
-| Workflow | When to choose it |
-| --- | --- |
-| Databricks Connect | Debug Python locally and send supported Spark operations and user-defined functions to Databricks. Set up the client and compatible remote compute. [Databricks Connect](https://docs.databricks.com/aws/en/dev-tools/databricks-connect/) |
-| Declarative Automation Bundles | Define repeatable deployments and jobs. `bundle sync` can also copy local changes before you commit them. [Bundles](https://docs.databricks.com/aws/en/dev-tools/bundles/) · [Bundle sync](https://docs.databricks.com/aws/en/dev-tools/cli/bundle-commands#databricks-bundle-sync) |
-| Jobs Submit | Submit a one-time remote run with explicit task definitions and inputs. Inspect results through Jobs tooling. [Jobs Submit](https://docs.databricks.com/aws/en/dev-tools/cli/reference/jobs-commands#databricks-jobs-submit) |
-| Databricks extension for VS Code | Work in the extension's workflow for workspace synchronization, job execution and Databricks Connect debugging. [Databricks extension](https://docs.databricks.com/aws/en/dev-tools/vscode-ext/) · [Run code](https://docs.databricks.com/aws/en/dev-tools/vscode-ext/run) |
-| Native Databricks SSH | Use an IDE or terminal with a remote workspace directory and Python environment. [Databricks SSH](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel) |
-| Databricks Labs JupyterLab | Consult the archived repository for its SSH cluster workflow and project setup. Current compute support and comparable project synchronization remain unverified. [Archived integration](https://github.com/databrickslabs/jupyterlab-integration) |
+| Workflow                         | When to choose it                                                                                                                                                                                                                                                                   |
+| -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Databricks Connect               | Debug Python locally and send supported Spark operations and user-defined functions to Databricks. Set up the client and compatible remote compute. [Databricks Connect](https://docs.databricks.com/aws/en/dev-tools/databricks-connect/)                                          |
+| Declarative Automation Bundles   | Define repeatable deployments and jobs. `bundle sync` can also copy local changes before you commit them. [Bundles](https://docs.databricks.com/aws/en/dev-tools/bundles/) · [Bundle sync](https://docs.databricks.com/aws/en/dev-tools/cli/bundle-commands#databricks-bundle-sync) |
+| Jobs Submit                      | Submit a one-time remote run with explicit task definitions and inputs. Inspect results through Jobs tooling. [Jobs Submit](https://docs.databricks.com/aws/en/dev-tools/cli/reference/jobs-commands#databricks-jobs-submit)                                                        |
+| Databricks extension for VS Code | Work in the extension's workflow for workspace synchronization, job execution and Databricks Connect debugging. [Databricks extension](https://docs.databricks.com/aws/en/dev-tools/vscode-ext/) · [Run code](https://docs.databricks.com/aws/en/dev-tools/vscode-ext/run)          |
+| Native Databricks SSH            | Use an IDE or terminal with a remote workspace directory and Python environment. [Databricks SSH](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel)                                                                                                                          |
+| Databricks Labs JupyterLab       | Consult the archived repository for its SSH cluster workflow and project setup. Current compute support and comparable project synchronization remain unverified. [Archived integration](https://github.com/databrickslabs/jupyterlab-integration)                                  |

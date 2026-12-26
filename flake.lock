@@ -55,6 +55,35 @@
         "type": "github"
       }
     },
+    "markdown-formatter": {
+      "inputs": {
+        "flake-parts": [
+          "flake-parts"
+        ],
+        "git-hooks": [
+          "git-hooks"
+        ],
+        "nixpkgs": [
+          "nixpkgs"
+        ],
+        "treefmt-nix": [
+          "treefmt-nix"
+        ]
+      },
+      "locked": {
+        "lastModified": 1797579972,
+        "narHash": "sha256-5j4xSIaRKDf7i3sz6G/22avSiKCpD0e9IPSAdjnTgjk=",
+        "owner": "i9wa4",
+        "repo": "markdown-formatter",
+        "rev": "d4da4eea5c07d46a4c62cb995f9d288762197a27",
+        "type": "github"
+      },
+      "original": {
+        "owner": "i9wa4",
+        "repo": "markdown-formatter",
+        "type": "github"
+      }
+    },
     "nixpkgs": {
       "locked": {
         "lastModified": 1796020869,
@@ -90,6 +119,7 @@
       "inputs": {
         "flake-parts": "flake-parts",
         "git-hooks": "git-hooks",
+        "markdown-formatter": "markdown-formatter",
         "nixpkgs": "nixpkgs",
         "treefmt-nix": "treefmt-nix"
       }
