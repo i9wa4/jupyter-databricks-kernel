@@ -44,11 +44,11 @@ A Jupyter kernel for complete remote execution on Databricks clusters.
 
    Install options:
 
-   | Option | Description |
-   | --- | --- |
-   | (default) | Install to current venv (`sys.prefix`) |
-   | `--user` | Install to user site (`~/.local/share/jupyter/kernels/`) |
-   | `--prefix PATH` | Install to custom path |
+| Option          | Description                                              |
+| --------------- | -------------------------------------------------------- |
+| (default)       | Install to current venv (`sys.prefix`)                   |
+| `--user`        | Install to user site (`~/.local/share/jupyter/kernels/`) |
+| `--prefix PATH` | Install to custom path                                   |
 
 2. Configure authentication and cluster:
 
@@ -105,16 +105,16 @@ A Jupyter kernel for complete remote execution on Databricks clusters.
 If the cluster is stopped, the first execution may take 5-6 minutes while
 the cluster starts.
 
-## Examples
+## 4. Examples
 
 See [examples/](./examples/) for sample projects:
 
 - [table-exporter](./examples/table-exporter/) — Skinny notebook wrapper with
   pure Python business logic for exporting an existing Databricks table.
 
-## 4. Configuration
+## 5. Configuration
 
-### 4.1. Cluster ID
+### 5.1. Cluster ID
 
 Cluster ID is read from (in order of priority):
 
@@ -134,7 +134,7 @@ token = dapi...
 cluster_id = 0123-456789-abcdef12
 ```
 
-### 4.2. Sync Settings
+### 5.2. Sync Settings
 
 You can configure file synchronization in `pyproject.toml`:
 
@@ -180,7 +180,7 @@ through 9 (small). If unset, Python's `zipfile` default is used.
 [sdk-auth]: https://docs.databricks.com/en/dev-tools/sdk-python.html#authentication
 [vscode-jupyter]: https://marketplace.visualstudio.com/items?itemName=ms-toolsai.jupyter
 
-## 5. CLI Execution
+## 6. CLI Execution
 
 You can execute notebooks from the command line using `jupyter execute`:
 
@@ -194,7 +194,7 @@ To save the output to a different file:
 jupyter execute notebook.ipynb --kernel_name=databricks --output=output.ipynb
 ```
 
-### 5.1. Options
+### 6.1. Options
 
 | Option              | Description                                       |
 | ------------------- | ------------------------------------------------- |
@@ -205,7 +205,7 @@ jupyter execute notebook.ipynb --kernel_name=databricks --output=output.ipynb
 | `--startup_timeout` | Kernel startup timeout in seconds (default: 60)   |
 | `--allow-errors`    | Continue execution even if a cell raises an error |
 
-### 5.2. Notes
+### 6.2. Notes
 
 If the cluster is stopped, kernel startup may take 5-6 minutes. Increase
 `--startup_timeout` to avoid timeout errors:
@@ -214,7 +214,7 @@ If the cluster is stopped, kernel startup may take 5-6 minutes. Increase
 jupyter execute notebook.ipynb --kernel_name=databricks --startup_timeout=600
 ```
 
-### 5.3. Runner CLI (`databricks-run`)
+### 6.3. Runner CLI (`databricks-run`)
 
 Execute scripts and notebooks directly without launching Jupyter:
 
@@ -248,19 +248,19 @@ on classic all-purpose clusters. See
 [serverless execution backend investigation](./docs/serverless-execution-backend.md)
 for the required separate backend design.
 
-#### Behavior notes
+#### 6.3.1. Behavior notes
 
-| Behavior | Details |
-| --- | --- |
-| Default output dir | `.cache/outputs/` (override with `--output-dir DIR`) |
-| Output filename | `<stem>.<YYYYMMDDTHHMMSS>.output.md` — timestamped, never overwritten |
-| Default timeout | 10 minutes per command/cell |
-| Timeout handling | Cluster command is cancelled; error written to output file |
-| Exit code | Exits with code 1 on error or timeout; code 0 on success |
-| `run-ipynb --inplace` | Writes cell outputs back into the notebook; backup at `<path>.bak` |
-| `databricks-run --serverless` | Recognized, but exits with an unsupported-backend error |
+| Behavior                      | Details                                                               |
+| ----------------------------- | --------------------------------------------------------------------- |
+| Default output dir            | `.cache/outputs/` (override with `--output-dir DIR`)                  |
+| Output filename               | `<stem>.<YYYYMMDDTHHMMSS>.output.md` — timestamped, never overwritten |
+| Default timeout               | 10 minutes per command/cell                                           |
+| Timeout handling              | Cluster command is cancelled; error written to output file            |
+| Exit code                     | Exits with code 1 on error or timeout; code 0 on success              |
+| `run-ipynb --inplace`         | Writes cell outputs back into the notebook; backup at `<path>.bak`    |
+| `databricks-run --serverless` | Recognized, but exits with an unsupported-backend error               |
 
-## 6. Papermill Integration
+## 7. Papermill Integration
 
 [papermill](https://papermill.readthedocs.io/) supports parameter injection for
 notebook pipelines. Use it with this kernel for parameterized remote execution
@@ -290,13 +290,13 @@ papermill input.ipynb output.ipynb --kernel databricks \
   --start_timeout 600 -p param1 value1
 ```
 
-## 7. MCP Server Usage Pattern
+## 8. MCP Server Usage Pattern
 
 `jupyter-databricks-kernel` can be used by an external MCP (Model Context
 Protocol) server as its Databricks execution dependency. This repository does
 not ship an MCP server, Databricks App, HTTP adapter, or MCP tool definition.
 
-### 7.1. External Server Responsibilities
+### 8.1. External Server Responsibilities
 
 A companion MCP server can be deployed once per Databricks workspace. That
 server owns:
@@ -312,7 +312,7 @@ The server can import `DatabricksExecutor` from this package to run code on a
 configured all-purpose cluster. It should keep one executor per active client
 session when isolated command contexts are required.
 
-### 7.2. Project Routing
+### 8.2. Project Routing
 
 If a companion server supports multiple workspaces, keep workspace routing in
 the companion server configuration. This package can also read a project-local
@@ -346,10 +346,10 @@ Example external routing file at `.databricks/jupyter-databricks-kernel.json`:
 
 Only two routing fields are read:
 
-| Field         | Effect |
-| ------------- | ------ |
+| Field         | Effect                                                                                                                                            |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `cluster_id`  | Sets `Config.cluster_id`; the Jupyter kernel, runner CLI, or companion server uses it as the target all-purpose cluster for `DatabricksExecutor`. |
-| `mcp_profile` | Sets `Config.mcp_profile`; the AI agent or companion adapter can use it to select the named MCP server/workspace profile. |
+| `mcp_profile` | Sets `Config.mcp_profile`; the AI agent or companion adapter can use it to select the named MCP server/workspace profile.                         |
 
 Configuration precedence is field-by-field:
 
@@ -385,7 +385,7 @@ profile and cluster without changing local credentials or editing notebook code.
 Avoid duplicating workspace identity in both `mcp_profile` and `workspace_url`;
 choose one source of truth in the companion server.
 
-### 7.3. Execution Flow
+### 8.3. Execution Flow
 
 1. The AI agent reads project routing from
    `.databricks/jupyter-databricks-kernel.json`.
@@ -397,7 +397,7 @@ choose one source of truth in the companion server.
 6. The companion server or AI agent decides whether and where to persist the
    returned output.
 
-## 8. Known Limitations
+## 9. Known Limitations
 
 - Serverless compute is not supported for the current kernel backend
   (Command Execution API limitation). See the
@@ -406,9 +406,9 @@ choose one source of truth in the companion server.
 - `input()` and interactive prompts do not work
 - Interactive widgets (ipywidgets) are not supported
 
-## 9. Troubleshooting
+## 10. Troubleshooting
 
-### 9.1. Kernel feels slow
+### 10.1. Kernel feels slow
 
 File sync may be uploading unnecessary files. Check your sync settings:
 
@@ -445,15 +445,15 @@ File sync may be uploading unnecessary files. Check your sync settings:
    enabled = false
    ```
 
-## 10. Development
+## 11. Development
 
 See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup and guidelines.
 
-## 11. License
+## 12. License
 
 Apache License 2.0
 
-## Serverless SSH kernel
+## 13. Serverless SSH kernel
 
 Use Databricks CLI v1.30.0 and an existing workspace OAuth profile in a
 workspace that supports

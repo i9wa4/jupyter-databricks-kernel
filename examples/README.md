@@ -2,7 +2,7 @@
 
 This directory contains sample projects using jupyter-databricks-kernel.
 
-## table-exporter
+## 1. table-exporter
 
 Basic project structure for exporting Databricks tables to DBFS or S3.
 
@@ -15,7 +15,7 @@ Basic project structure for exporting Databricks tables to DBFS or S3.
 
 See: [table-exporter/README.md](./table-exporter/README.md)
 
-## Usage
+## 2. Usage
 
 1. Copy the sample:
 
@@ -40,14 +40,14 @@ See: [table-exporter/README.md](./table-exporter/README.md)
 
    `run-ipynb` remains available as a compatibility alias.
 
-## serverless-ssh-file-sync
+## 3. serverless-ssh-file-sync
 
 [file-sync.ipynb](./serverless-ssh-file-sync/file-sync.ipynb) imports
 two local modules after the kernel syncs them to Databricks serverless compute.
 The second cell checks that the Python worker retained the imported value and
 that Spark is available.
 
-### Run the notebook
+### 3.1. Run the notebook
 
 1. Use Databricks CLI v1.30.0 and an existing named workspace OAuth
    user-to-machine (U2M) profile for a workspace that supports Serverless SSH.
@@ -80,7 +80,7 @@ that Spark is available.
    in order. The first cell can
    take a few minutes while the server starts.
 
-### Expected output
+### 3.2. Expected output
 
 The following output was observed with the published 1.5.0 kernel over the
 Jupyter protocol.

@@ -4,7 +4,7 @@ Example project demonstrating the Skinny Notebook Wrapper + Pure Python pattern
 with `jupyter-databricks-kernel`. It exports an existing Databricks table to
 DBFS or S3 without creating, replacing, or dropping the source table.
 
-## Project Structure
+## 1. Project Structure
 
 ```text
 table-exporter/
@@ -21,7 +21,7 @@ table-exporter/
     └── exporter.py      # Business logic (uses Spark)
 ```
 
-## How the Notebook Works
+## 2. How the Notebook Works
 
 `launcher.ipynb` has exactly 3 cells:
 
@@ -32,7 +32,7 @@ table-exporter/
 3. **Execute** — calls `main.run(table_name=..., output_path=...,
    file_format=..., where_clause=...)`.
 
-## Development
+## 3. Development
 
 ```bash
 # Interactive: launch Jupyter with Databricks kernel.
@@ -46,7 +46,7 @@ uv run databricks-run launcher.ipynb
 
 `run-ipynb` remains available as a compatibility alias.
 
-## Running as a Databricks Job
+## 4. Running as a Databricks Job
 
 Configure the notebook task to point at `launcher` with base parameters.
 Each key maps to the widget name defined in cell 1:

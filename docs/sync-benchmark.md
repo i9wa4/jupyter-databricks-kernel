@@ -9,7 +9,7 @@ Do not use a project example that reads or writes real tables, DBFS paths, S3
 locations, or workspace data. The benchmark source tree below contains only
 local Python files and one `pyproject.toml`.
 
-## Prerequisites
+## 1. Prerequisites
 
 - Databricks authentication is configured for the target workspace.
 - `DATABRICKS_CLUSTER_ID` or the active Databricks profile selects a running or
@@ -25,7 +25,7 @@ Set package-scoped debug logging so phase-level sync diagnostics are visible:
 export JUPYTER_DATABRICKS_KERNEL_LOG_LEVEL=DEBUG
 ```
 
-## Create The Fixture
+## 2. Create The Fixture
 
 Run these commands from the repository root. They replace only the benchmark
 fixture under `.cache/sync-benchmark-fixture`.
@@ -64,7 +64,7 @@ git rev-parse --short HEAD
 sed -n '1,20p' .cache/sync-benchmark-fixture/pyproject.toml
 ```
 
-## Run The Persistent Benchmark
+## 3. Run The Persistent Benchmark
 
 The warm no-change case must run in one Python process with one `FileSync`
 instance and one executor. Separate CLI invocations create separate sync
@@ -194,7 +194,7 @@ restore()
 PY
 ```
 
-## Reset Between Candidate Revisions
+## 4. Reset Between Candidate Revisions
 
 Before switching branches, changing sync code, or repeating a candidate run,
 reset the fixture and remove the copied baseline:
@@ -217,7 +217,7 @@ export JUPYTER_DATABRICKS_KERNEL_EXTRACT_DIR=/tmp/jdk-sync-benchmark-$(date +%s)
 For a remote-state-missing run, restart the cluster or remove only the remote
 benchmark extraction directory, then run the benchmark process again.
 
-## Result Format
+## 5. Result Format
 
 Record one row per case and revision. Report medians from at least five runs.
 
@@ -257,7 +257,7 @@ and sanitized. Do not include Databricks tokens, Jupyter connection secrets,
 workspace URLs, cluster IDs, profile names, local absolute paths, or output that
 contains private workspace data in public issue or PR comments.
 
-## Decision Gate
+## 6. Decision Gate
 
 Use the collected measurements before implementing incremental sync. If the
 warm one-file edit case is dominated by Command Execution API round trips,
