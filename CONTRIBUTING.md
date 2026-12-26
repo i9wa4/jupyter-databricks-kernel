@@ -52,10 +52,9 @@ Background:
 [uv's `exclude-newer` as a supply-chain guard](https://zenn.dev/watany/articles/a81a6122864539).
 
 Dependabot checks for version updates monthly with a seven-day cooldown.
-Only patch updates to mypy, pytest, pytest-cov, ruff and ty enter the
-`auto-patch` group. A successful CI run can enable squash auto-merge for
-a single verified Dependabot commit in that group. Review all other PRs
-manually, including security updates.
+Review major, minor and patch updates together in the root uv group. Security
+updates use a separate group. Review each PR before merging or scheduling
+auto-merge.
 
 This applies to both the root package and `examples/table-exporter` (a
 separately-locked demo project): each carries its own
