@@ -16,23 +16,32 @@ no need to manually update `pyproject.toml`.
 
 ## 3. Release process
 
-Run the local checks in [Contributing](CONTRIBUTING.md).
-
-Start from a clean checkout of the reviewed `main` commit after CI passes.
-Set `tag` to the requested version (`vX.Y.Z`). Push only that annotated tag.
+After the reviewed changes land on `main`, start with a clean working tree.
 
 ```sh
-(
-  set -eu
-  tag=''
-  : "${tag:?Set tag to the requested version}"
-  test -z "$(git status --porcelain)"
-  git fetch --no-tags origin refs/heads/main
-  commit=$(git rev-parse HEAD)
-  test "$commit" = "$(git rev-parse FETCH_HEAD)"
-  git tag -a "$tag" -m "$tag" "$commit"
-  git push --no-follow-tags origin "refs/tags/$tag:refs/tags/$tag"
-)
+git switch main
+git pull --ff-only origin main
+git status --short --branch
+git log -1 --oneline
+```
+
+Continue only if HEAD is the reviewed commit on origin/main, CI passed,
+and there are no local changes.
+
+Run the local checks in [Contributing](CONTRIBUTING.md).
+
+Check for local changes after the checks.
+
+```sh
+git status --short
+```
+
+If the output is empty, replace `vX.Y.Z` with the requested version.
+Push only if tag creation succeeds.
+
+```sh
+git tag vX.Y.Z
+git push --no-follow-tags origin refs/tags/vX.Y.Z
 ```
 
 If the push fails, check the remote tag and workflow run before retrying.
