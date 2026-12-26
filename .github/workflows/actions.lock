@@ -8,6 +8,7 @@ workflows:
         - 'astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d'
         - 'cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877'
         - 'nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569'
+    '.github/workflows/dependabot-auto-merge.yaml': []
     '.github/workflows/release.yaml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'

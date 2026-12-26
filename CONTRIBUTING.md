@@ -51,13 +51,11 @@ before this project can adopt them, mirroring npm/pnpm's `minimumReleaseAge`.
 Background:
 [uv's `exclude-newer` as a supply-chain guard](https://zenn.dev/watany/articles/a81a6122864539).
 
-The 3-day window is intentionally aligned to `.github/dependabot.yml`'s
-minimum `semver-patch-days: 3` cooldown tier, not its `default-days: 7`
-tier: `exclude-newer` only needs to be old enough to admit any version
-Dependabot could plausibly have already opened a PR for, and 3 days is the
-tightest tier Dependabot uses. A wider window (e.g. 7 days) would let CI's
-non-frozen `uv run pytest` re-resolve refuse a patch-level version
-Dependabot already proposed at day 3.
+Dependabot checks for version updates monthly with a seven-day cooldown.
+Only patch updates to mypy, pytest, pytest-cov, ruff and ty enter the
+`auto-patch` group. A successful CI run can enable squash auto-merge for
+a single verified Dependabot commit in that group. Review all other PRs
+manually, including security updates.
 
 This applies to both the root package and `examples/table-exporter` (a
 separately-locked demo project): each carries its own
