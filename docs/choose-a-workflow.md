@@ -11,8 +11,8 @@ For Serverless SSH, use Databricks CLI v1.30.0, an existing workspace OAuth
 profile, and a workspace that allows Serverless SSH port forwarding. Install the
 kernel in the environment you use for local Jupyter, then register the
 Serverless SSH kernelspec for the named profile. Confirm the workspace and user
-when prompted. [Serverless SSH kernel setup](../README.md#serverless-ssh-kernel)
-·
+when prompted.
+[Serverless SSH kernel setup](../README.md#13-serverless-ssh-kernel) ·
 [Databricks SSH requirements](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel)
 
 The first cell can start an internal bootstrap job and incur compute charges.
@@ -22,7 +22,7 @@ idle termination. The kernel requests a one-hour server lifetime and a
 30-second shutdown delay after the last client disconnects. Compute can keep
 incurring charges while the tunnel runs. The CLI may retain workspace files
 and key metadata for the connection.
-[Serverless SSH lifecycle](../README.md#serverless-ssh-kernel) ·
+[Serverless SSH lifecycle](../README.md#13-serverless-ssh-kernel) ·
 [Databricks SSH costs and lifetime](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel#costs-and-maximum-lifetime)
 
 Choose the Classic `databricks` kernelspec if you use an authorized Classic
@@ -47,7 +47,7 @@ uses Command Execution and its own file synchronization path.
    was interrupted after possible dispatch, check whether it took effect before
    choosing a manual retry. Restarting the kernel gives you a fresh worker. It
    does not replay the cell.
-   [Serverless SSH recovery](../README.md#serverless-ssh-kernel) ·
+   [Serverless SSH recovery](../README.md#13-serverless-ssh-kernel) ·
    [Workflow acceptance criteria](https://github.com/i9wa4/jupyter-databricks-kernel/issues/581)
 
 For interactive work, open the same source notebook in your Jupyter client and

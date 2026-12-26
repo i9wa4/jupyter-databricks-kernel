@@ -51,7 +51,7 @@ that Spark is available.
 
 1. Use Databricks CLI v1.30.0 and an existing named workspace OAuth
    user-to-machine (U2M) profile for a workspace that supports Serverless SSH.
-   See [Serverless SSH kernel setup](../README.md#serverless-ssh-kernel).
+   See [Serverless SSH kernel setup](../README.md#13-serverless-ssh-kernel).
 
 2. In your local Jupyter Python environment, install the published kernel and
    confirm the workspace and user in the terminal. Replace `NAME` with your
