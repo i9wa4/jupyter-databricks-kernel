@@ -5,7 +5,7 @@
 - PyPI Trusted Publisher configured
 - Write access to repository
 
-## 2. Version Management
+## 2. Version management
 
 This project uses [hatch-vcs](https://github.com/ofek/hatch-vcs) for automatic
 version management. The package version is derived from git tags, so there is
@@ -14,7 +14,7 @@ no need to manually update `pyproject.toml`.
 - Tag format: `vX.Y.Z` (e.g., `v0.2.0`)
 - Package version: `X.Y.Z` (e.g., `0.2.0`)
 
-## 3. Release Process
+## 3. Release process
 
 Run the local checks in [Contributing](CONTRIBUTING.md).
 
@@ -38,7 +38,7 @@ Set `tag` to the requested version (`vX.Y.Z`). Push only that annotated tag.
 If the push fails, check the remote tag and workflow run before retrying.
 Never move or delete a published tag.
 
-## 4. What Happens Automatically
+## 4. What happens automatically
 
 When a tag matching `v*.*.*` is pushed, the Release workflow automatically:
 
@@ -50,7 +50,7 @@ Confirm the GitHub Release and PyPI both show the requested version before
 announcing it. A successful GitHub Release alone does not confirm publication
 to PyPI.
 
-## 5. PyPI Trusted Publisher Setup
+## 5. PyPI Trusted Publisher setup
 
 Configure at <https://pypi.org/manage/account/publishing/>
 

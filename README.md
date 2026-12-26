@@ -33,7 +33,7 @@ A Jupyter kernel for complete remote execution on Databricks clusters.
   Token, OAuth M2M with Service Principal, etc.)
 - Classic all-purpose cluster
 
-## 3. Quick Start
+## 3. Quick start
 
 1. Install the kernel:
 
@@ -134,7 +134,7 @@ token = dapi...
 cluster_id = 0123-456789-abcdef12
 ```
 
-### 5.2. Sync Settings
+### 5.2. Sync settings
 
 You can configure file synchronization in `pyproject.toml`:
 
@@ -180,7 +180,7 @@ through 9 (small). If unset, Python's `zipfile` default is used.
 [sdk-auth]: https://docs.databricks.com/en/dev-tools/sdk-python.html#authentication
 [vscode-jupyter]: https://marketplace.visualstudio.com/items?itemName=ms-toolsai.jupyter
 
-## 6. CLI Execution
+## 6. CLI execution
 
 You can execute notebooks from the command line using `jupyter execute`:
 
@@ -260,7 +260,7 @@ for the required separate backend design.
 | `run-ipynb --inplace`         | Writes cell outputs back into the notebook; backup at `<path>.bak`    |
 | `databricks-run --serverless` | Recognized, but exits with an unsupported-backend error               |
 
-## 7. Papermill Integration
+## 7. Papermill integration
 
 [papermill](https://papermill.readthedocs.io/) supports parameter injection for
 notebook pipelines. Use it with this kernel for parameterized remote execution
@@ -290,13 +290,13 @@ papermill input.ipynb output.ipynb --kernel databricks \
   --start_timeout 600 -p param1 value1
 ```
 
-## 8. MCP Server Usage Pattern
+## 8. MCP server usage pattern
 
 `jupyter-databricks-kernel` can be used by an external MCP (Model Context
 Protocol) server as its Databricks execution dependency. This repository does
 not ship an MCP server, Databricks App, HTTP adapter, or MCP tool definition.
 
-### 8.1. External Server Responsibilities
+### 8.1. External server responsibilities
 
 A companion MCP server can be deployed once per Databricks workspace. That
 server owns:
@@ -312,7 +312,7 @@ The server can import `DatabricksExecutor` from this package to run code on a
 configured all-purpose cluster. It should keep one executor per active client
 session when isolated command contexts are required.
 
-### 8.2. Project Routing
+### 8.2. Project routing
 
 If a companion server supports multiple workspaces, keep workspace routing in
 the companion server configuration. This package can also read a project-local
@@ -385,7 +385,7 @@ profile and cluster without changing local credentials or editing notebook code.
 Avoid duplicating workspace identity in both `mcp_profile` and `workspace_url`;
 choose one source of truth in the companion server.
 
-### 8.3. Execution Flow
+### 8.3. Execution flow
 
 1. The AI agent reads project routing from
    `.databricks/jupyter-databricks-kernel.json`.
@@ -397,7 +397,7 @@ choose one source of truth in the companion server.
 6. The companion server or AI agent decides whether and where to persist the
    returned output.
 
-## 9. Known Limitations
+## 9. Known limitations
 
 - Serverless compute is not supported for the current kernel backend
   (Command Execution API limitation). See the
@@ -447,7 +447,7 @@ File sync may be uploading unnecessary files. Check your sync settings:
 
 ## 11. Development
 
-See [CONTRIBUTING.md](./CONTRIBUTING.md) for development setup and guidelines.
+See [Contributing](CONTRIBUTING.md) and [Releasing](RELEASING.md).
 
 ## 12. License
 
