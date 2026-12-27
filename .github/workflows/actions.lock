@@ -5,14 +5,14 @@ version: 'v0.0.3'
 workflows:
     '.github/workflows/ci.yaml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
-        - 'astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d'
-        - 'cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877'
+        - 'astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951'
+        - 'cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c'
         - 'nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569'
     '.github/workflows/release.yaml':
         - 'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1'
         - 'actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333'
         - 'actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9'
-        - 'astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d'
+        - 'astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951'
         - 'pypa/gh-action-pypi-publish@7245906fb61fa33a13554f9d5fb856fe61758086'
 dependencies:
     'actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1':
@@ -35,14 +35,14 @@ dependencies:
         commit: 'sha1-cf430e030ddbb5b0abf93d22962f4752f3646cd9'
         owner_id: 44036562
         repo_id: 192625955
-    'astral-sh/setup-uv@1db35dd8eee11c5894872e0b383ae6c406cf738d':
-        ref: 'v10.4.0'
-        commit: 'sha1-1db35dd8eee11c5894872e0b383ae6c406cf738d'
+    'astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951':
+        ref: 'v10.4.2'
+        commit: 'sha1-36300bab3f61b84e19f32b6bd26b7897f3c7e951'
         owner_id: 115962839
         repo_id: 846733598
-    'cachix/install-nix-action@382a9ed9481c7c1f94f68b72ef105b3417c73877':
-        ref: 'v32.1.0'
-        commit: 'sha1-382a9ed9481c7c1f94f68b72ef105b3417c73877'
+    'cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c':
+        ref: 'v32.1.1'
+        commit: 'sha1-f0447bf06aa65bf41cbcb8dc59be1676534b620c'
         owner_id: 36824654
         repo_id: 212301524
     'nix-community/cache-nix-action@7df957e333c1e5da7721f60227dbba6d06080569':
