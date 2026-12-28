@@ -72,7 +72,7 @@ class DatabricksKernel(Kernel):
         self._sync_info: str | None = None
         logger.info("Kernel initialized: session_id=%s", self._session_id)
 
-    def _initialize(self) -> bool:
+    def _initialize(self, *, silent: bool = False) -> bool:
         """Initialize the Databricks connection.
 
         Returns:
@@ -87,12 +87,14 @@ class DatabricksKernel(Kernel):
         errors = self._kernel_config.validate()
         if errors:
             logger.error("Configuration validation failed: %s", errors)
-            for error in errors:
-                self.send_response(
-                    self.iopub_socket,
-                    "stream",
-                    {"name": "stderr", "text": f"Configuration error: {error}\n"},
-                )
+            self._finish_classic_progress()
+            if not silent:
+                for error in errors:
+                    self.send_response(
+                        self.iopub_socket,
+                        "stream",
+                        {"name": "stderr", "text": f"Configuration error: {error}\n"},
+                    )
             return False
 
         # Initialize executor and file sync (reuse existing if available)
@@ -125,7 +127,7 @@ class DatabricksKernel(Kernel):
     def _send_classic_progress(self, text: str) -> None:
         update = self._progress_display_id is not None
         if self._progress_display_id is None:
-            self._progress_display_id = f"progress-{self.execution_count}"
+            self._progress_display_id = f"progress-{uuid.uuid4().hex}"
         self._publish_progress(text, self._progress_display_id, update=update)
 
     def _publish_progress(self, text: str, display_id: str, *, update: bool) -> None:
@@ -184,7 +186,7 @@ class DatabricksKernel(Kernel):
             raise error
         return result
 
-    def _sync_files(self) -> tuple[bool, float, int]:
+    def _sync_files(self, *, silent: bool = False) -> tuple[bool, float, int]:
         """Synchronize files if needed.
 
         Returns:
@@ -218,6 +220,8 @@ class DatabricksKernel(Kernel):
                 self._send_sync_progress(step_msg)
 
             def execute_setup(description: str, code: str) -> Any:
+                if silent:
+                    return executor.execute(code, allow_reconnect=False)
                 step_num = 5 + len(executed_setup_steps)
                 result = self._run_with_spinner(
                     f"[{step_num}/{total_steps}] {description}...",
@@ -231,7 +235,7 @@ class DatabricksKernel(Kernel):
             executed_setup_steps: list[str] = []
             stats = self.file_sync.sync_and_setup(
                 executor,
-                on_progress=sync_progress,
+                on_progress=None if silent else sync_progress,
                 execute_setup=execute_setup,
             )
             self._sync_recovery_pending = False
@@ -250,22 +254,27 @@ class DatabricksKernel(Kernel):
             return True, sync_elapsed, stats.total_files
 
         except SetupError as e:
-            self.send_response(
-                self.iopub_socket,
-                "stream",
-                {
-                    "name": "stderr",
-                    "text": f"Setup failed at '{e.description}': {e.error}\n",
-                },
-            )
+            self._finish_classic_progress()
+            if not silent:
+                self.send_response(
+                    self.iopub_socket,
+                    "stream",
+                    {
+                        "name": "stderr",
+                        "text": f"Setup failed at '{e.description}': {e.error}\n",
+                    },
+                )
             return False, 0.0, 0
         except Exception as e:
             logger.warning("File sync failed: %s", e)
-            self.send_response(
-                self.iopub_socket,
-                "stream",
-                {"name": "stderr", "text": f"✗ Sync failed: {e}\n"},
-            )
+            if self._sync_recovery_pending:
+                self._finish_classic_progress()
+            if not silent:
+                self.send_response(
+                    self.iopub_socket,
+                    "stream",
+                    {"name": "stderr", "text": f"✗ Sync failed: {e}\n"},
+                )
             return not self._sync_recovery_pending, 0.0, 0
         finally:
             if self._sync_recovery_pending:
@@ -456,8 +465,30 @@ class DatabricksKernel(Kernel):
         if not silent:
             self._show_python_311_notice()
 
+        try:
+            return self._execute_classic(code_str, silent=bool(silent))
+        finally:
+            try:
+                self._finish_classic_progress()
+            finally:
+                self._spinner_index = 0
+                self._sync_info = None
+
+    def _finish_classic_progress(self, text: str = "") -> None:
+        display_id = self._progress_display_id
+        self._progress_display_id = None
+        if display_id is not None:
+            try:
+                self._publish_progress(text, display_id, update=True)
+            except Exception:
+                logger.debug("Could not finalize Classic progress", exc_info=True)
+
+    def _execute_classic(self, code: str, *, silent: bool) -> dict[str, Any]:
+        started = time.monotonic()
+        if not self._initialized and not silent:
+            self._send_sync_progress("Initializing connection | 0.0s")
         # Initialize on first execution
-        if not self._initialize():
+        if not self._initialize(silent=silent):
             return {
                 "status": "error",
                 "execution_count": self.execution_count,
@@ -467,7 +498,9 @@ class DatabricksKernel(Kernel):
             }
 
         # Sync files before execution
-        sync_success, sync_elapsed, sync_file_count = self._sync_files()
+        if not silent:
+            self._send_sync_progress(f"Sync/setup | {time.monotonic() - started:.1f}s")
+        sync_success, _, _ = self._sync_files(silent=silent)
         if not sync_success:
             return {
                 "status": "error",
@@ -479,13 +512,19 @@ class DatabricksKernel(Kernel):
 
         # Execute on Databricks with progress tracking
         assert self.executor is not None
-        exec_start_time = time.time()
+        exec_start_time = time.monotonic()
         try:
+            if not silent:
+                self._send_sync_progress(
+                    f"Dispatching command | {exec_start_time - started:.1f}s"
+                )
             result = self.executor.execute(
-                code_str,
+                code,
                 on_progress=self._send_progress if not silent else None,
             )
-            exec_elapsed = time.time() - exec_start_time
+            exec_elapsed = time.monotonic() - exec_start_time
+            if result.status != "ok":
+                self._finish_classic_progress()
 
             if result.reconnected:
                 if result.outcome_unknown or result.submission_rejected:
@@ -497,22 +536,9 @@ class DatabricksKernel(Kernel):
 
             if result.status == "ok":
                 if not silent:
-                    # Update progress display to show completion message
-                    if self._progress_display_id:
-                        completion_text = self._format_completion_text(exec_elapsed)
-                        self.send_response(
-                            self.iopub_socket,
-                            "update_display_data",
-                            {
-                                "data": {"text/plain": completion_text},
-                                "metadata": {},
-                                "transient": {"display_id": self._progress_display_id},
-                            },
-                        )
-                        self._progress_display_id = None
-                        self._spinner_index = 0
-                        self._sync_info = None  # Reset for next execution
-
+                    self._finish_classic_progress(
+                        self._format_completion_text(exec_elapsed)
+                    )
                     # Display text output
                     if result.output:
                         self.send_response(
@@ -582,6 +608,7 @@ class DatabricksKernel(Kernel):
                 }
 
         except Exception as e:
+            self._finish_classic_progress()
             logger.error("Execution error: %s", e)
             error_msg = str(e)
             if not silent:
