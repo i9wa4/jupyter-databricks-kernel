@@ -4,57 +4,18 @@ This directory contains sample projects using jupyter-databricks-kernel.
 
 ## 1. table-exporter
 
-Basic project structure for exporting Databricks tables to DBFS or S3.
+Use the [table-exporter example](./table-exporter/README.md) to export a
+Databricks table from a local Jupyter notebook. It also includes a separate
+notebook for Databricks Jobs.
 
-**Features:**
-
-- Skinny notebook wrapper (3 cells)
-- Pure Python business logic
-- Code quality with Ruff/mypy
-- Local development → Databricks Job execution
-
-See: [table-exporter/README.md](./table-exporter/README.md)
-
-## 2. Usage
-
-1. Export the tracked sample into a new directory.
-
-   ```bash
-   mkdir my-project
-   git archive HEAD examples/table-exporter |
-     tar -x --strip-components=2 -C my-project
-   cd my-project
-   ```
-
-2. Set parameters:
-
-   ```bash
-   export TABLE_NAME='`catalog`.schema.table'
-   export OUTPUT_PATH='dbfs:/tmp/table-exporter/output'
-   ```
-
-3. Install the published kernel in an environment outside the copy, then
-   run the Classic CLI from `my-project`.
-
-   ```bash
-   runner=$(mktemp -d)
-   uv venv "$runner/venv"
-   uv pip install --python "$runner/venv/bin/python" jupyter-databricks-kernel
-   "$runner/venv/bin/databricks-run" launcher.ipynb
-   ```
-
-   For interactive use, register the Classic kernel from that environment
-   and open `launcher.ipynb` in your Jupyter frontend.
-   `run-ipynb` remains available as a compatibility alias.
-
-## 3. serverless-ssh-file-sync
+## 2. serverless-ssh-file-sync
 
 [file-sync.ipynb](./serverless-ssh-file-sync/file-sync.ipynb) imports
 two local modules after the kernel syncs them to Databricks serverless compute.
 The second cell checks that the Python worker retained the imported value and
 that Spark is available.
 
-### 3.1. Run the notebook
+### 2.1. Run the notebook
 
 1. Use Databricks CLI v1.30.0 and an existing named workspace OAuth
    user-to-machine (U2M) profile for a workspace that supports Serverless SSH.
@@ -87,7 +48,7 @@ that Spark is available.
    in order. The first cell can
    take a few minutes while the server starts.
 
-### 3.2. Expected output
+### 2.2. Expected output
 
 The following output was observed with the published 1.5.0 kernel over the
 Jupyter protocol.
@@ -112,7 +73,7 @@ spark_sum=15
 <!-- rumdl-disable-next-line MD033 -->
 <a name="local-first"></a>
 
-## 4. local-first
+## 3. local-first
 
 [analysis.ipynb](./local-first/analysis.ipynb) is a notebook you edit locally
 and run on Databricks Serverless. It imports one module from
@@ -124,7 +85,7 @@ See [Choose a notebook workflow for Databricks](../docs/choose-a-workflow.md).
 <!-- rumdl-disable-next-line MD033 -->
 <a name="set-up-serverless-ssh-once"></a>
 
-### 4.1. Set up Serverless SSH once
+### 3.1. Set up Serverless SSH once
 
 Install Databricks CLI v1.30.0 and sign in with a workspace OAuth profile in a
 workspace that allows port forwarding to serverless compute. Then install the
@@ -146,7 +107,7 @@ directory. Run `jupyter --paths` to check where Jupyter looks for data files.
 See [Serverless SSH kernel](../README.md#13-serverless-ssh-kernel) for costs,
 cleanup and limits. The first cell can start billable compute.
 
-### 4.2. Run the notebook from the standard Jupyter CLI
+### 3.2. Run the notebook from the standard Jupyter CLI
 
 Run these commands in a dedicated shell from the repository checkout root.
 
@@ -212,7 +173,7 @@ Run these commands in a dedicated shell from the repository checkout root.
 3. Open the result only after the command exits 0 and the fresh file exists.
    Check stderr and choose an unused output name for each run.
 
-### 4.3. Change the module and run again
+### 3.3. Change the module and run again
 
 ```bash
 printf 'VALUE = 43\n' > src/candidate/inputs/transform.py || exit 1
@@ -231,7 +192,7 @@ the edited file. After both runs exit with 0, open `executed.ipynb` and
 `retained_value=42`, the second shows `43` for both, and both show
 `spark_rows=5` and `spark_sum=15`.
 
-### 4.4. When a run fails
+### 3.4. When a run fails
 
 Run without `--allow-errors` when you are checking for a failure. Three cases
 differ:
@@ -278,7 +239,7 @@ separately in #581 against synthetic stand-ins) wrote no output file, and an
 older file at the same path is not a result. The unknown-outcome case has not
 been exercised.
 
-### 4.5. Use the same notebook interactively
+### 3.5. Use the same notebook interactively
 
 Open `analysis.ipynb` from the project folder of step 1 in Jupyter with the
 **Databricks Serverless SSH** kernel and run the two cells in order; they share
@@ -301,7 +262,7 @@ with the current one, so to run the notebook cells again after an edit, restart
 the kernel and run both cells. Reload behavior was checked only in separate
 local synthetic tests (#570), not through this notebook or on a real workspace.
 
-### 4.6. Prompt for a coding agent
+### 3.6. Prompt for a coding agent
 
 Run the agent on your local machine, not in a container. Databricks documents
 that the SSH tunnel cannot be launched from another remote environment or a
@@ -326,7 +287,7 @@ outcome as unknown and check what the cells did.
 Do not write results inside the project.
 ```
 
-### 4.7. When to choose something else
+### 3.7. When to choose something else
 
 - **Classic cluster:** you need an existing all-purpose cluster or your
   workspace does not offer Serverless SSH. Install the default kernel
@@ -349,7 +310,7 @@ Do not write results inside the project.
   and Python environment
   ([docs](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel)).
 
-### 4.8. What has been checked
+### 3.8. What has been checked
 
 The notebook has been run twice on a real Serverless workspace, with the
 published kernel 1.6.0 and Databricks CLI v1.30.0, each time through the

@@ -32,10 +32,9 @@ def warn_if_python_311(*, for_notebook: bool = False) -> str | None:
     default (DeprecationWarning is hidden outside __main__).
 
     The warning is attributed to the caller (stacklevel=2), so a ``module=``
-    warning filter must name ``jupyter_databricks_kernel.kernel`` or
-    ``jupyter_databricks_kernel.runner``. If the warning filters turn warnings
-    into errors (``-W error``, ``PYTHONWARNINGS=error``), the message is logged
-    instead so that startup never fails because of this notice.
+    warning filter must name the module that emits the warning. If the filters
+    turn warnings into errors (``-W error``, ``PYTHONWARNINGS=error``), the message
+    is logged instead so that startup never fails because of this notice.
 
     The notebook mirrors a startup warning only when Python emitted it.
     """

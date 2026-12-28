@@ -12,7 +12,6 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from jupyter_databricks_kernel import runner
 from jupyter_databricks_kernel._deprecation import warn_if_python_311
 from jupyter_databricks_kernel.kernel import DatabricksKernel
 
@@ -96,18 +95,6 @@ def test_kernel_startup_calls_warning(monkeypatch: pytest.MonkeyPatch) -> None:
         _make_kernel()
 
     mock_warn.assert_called_once_with(for_notebook=True)
-
-
-def test_runner_startup_calls_warning() -> None:
-    """The runner CLI dispatch calls warn_if_python_311 first."""
-    sentinel = RuntimeError("stop after warning")
-    with (
-        patch.object(runner, "warn_if_python_311", side_effect=sentinel) as mock_warn,
-        pytest.raises(RuntimeError, match="stop after warning"),
-    ):
-        runner._cli_dispatch()
-
-    mock_warn.assert_called_once_with()
 
 
 def test_kernel_shows_notice_once_on_python_311(

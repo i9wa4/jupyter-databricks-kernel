@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import inspect
+import json
 import shutil
 import subprocess
 import sys
@@ -10,6 +12,7 @@ from pathlib import Path
 import nbformat
 import pytest
 
+from tests.test_examples_table_exporter import FakeDataFrame, FakeSpark, FakeWriter
 from tests.test_serverless_ssh_kernel import Project
 from tests.test_serverless_ssh_kernel import project as project
 
@@ -190,3 +193,115 @@ def test_serverless_jupyter_execute_disconnect_after_dispatch(
     else:
         assert "UnknownExecution" not in run.stderr
         assert "UNKNOWN after dispatch" not in run.stderr
+
+
+@pytest.mark.parametrize("configured", [True, False], ids=["configured", "missing"])
+def test_table_exporter_development_notebook(
+    project: Project, tmp_path: Path, configured: bool
+) -> None:
+    example = EXAMPLE.parent / "table-exporter"
+    for relative in ("common", "processors"):
+        shutil.copytree(example / relative, project.root / relative)
+    for relative in ("main.py", "pyproject.toml"):
+        shutil.copyfile(example / relative, project.root / relative)
+
+    original = (example / "development.ipynb").read_bytes()
+    notebook = nbformat.reads(original, as_version=4)
+    params, export = [cell for cell in notebook.cells if cell.cell_type == "code"]
+    destination = "s3://synthetic-export-bucket/output"
+    if configured:
+        params.source = (
+            params.source.replace('table_name = ""', 'table_name = "cat.schema.table"')
+            .replace('output_path = ""', f"output_path = {destination!r}")
+            .replace('file_format = "json"', 'file_format = "parquet"')
+            .replace('where_clause = ""', 'where_clause = "id = 1"')
+        )
+    source = project.root / "development.ipynb"
+    nbformat.write(notebook, source)
+    input_bytes = source.read_bytes()
+
+    fixture = Path(project.env["TEST_SSH_FIXTURES"]) / "databricks/connect.py"
+    fixture.write_text("from __future__ import annotations\n" + fixture.read_text())
+    with fixture.open("a") as stream:
+        for fake in (FakeWriter, FakeDataFrame, FakeSpark):
+            stream.write("\n" + inspect.getsource(fake))
+        stream.write(
+            """
+import sys
+
+_fixture_spark = FakeSpark()
+_real_save = FakeWriter.save
+
+def _record_save(self, destination):
+    _real_save(self, destination)
+    audit = Path(os.environ["TEST_SSH_AUDIT"])
+    artifact = audit.with_name("synthetic-remote-export.json")
+    source_module = Path(sys.modules["main"].__file__).relative_to(Path.cwd())
+    artifact.write_text(json.dumps({
+        "source_module": str(source_module),
+        "table": _fixture_spark.table_name,
+        "where": _fixture_spark.dataframe.where_clause,
+        "writes": self.calls,
+    }))
+
+def _fixture_table(self, table_name):
+    return _fixture_spark.table(table_name)
+
+FakeWriter.save = _record_save
+Builder.table = _fixture_table
+"""
+        )
+
+    artifact = tmp_path / "synthetic-remote-export.json"
+    output_dir = tmp_path / "outputs"
+    output_dir.mkdir()
+    output = output_dir / "executed.ipynb"
+    # This uses the test's fake Databricks CLI and never contacts a workspace.
+    run = subprocess.run(  # noqa: S603
+        [
+            str(Path(sys.executable).parent / "jupyter"),
+            "execute",
+            source.name,
+            "--kernel_name=databricks-serverless-ssh",
+            "--output=../outputs/executed",
+            "--timeout=30",
+            "--startup_timeout=30",
+        ],
+        cwd=project.root,
+        env=project.env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+
+    assert source.read_bytes() == input_bytes
+    assert (example / "development.ipynb").read_bytes() == original
+    sent = [event["sent"] for event in project.events() if "sent" in event]
+    assert sent[0] == "sync"
+    if not configured:
+        assert run.returncode == 1, run.stderr
+        assert "Set table_name and output_path" in run.stderr
+        assert sent.count("execute") == 1
+        assert not artifact.exists()
+        assert not output.exists()
+        return
+
+    assert run.returncode == 0, run.stderr
+    assert sent.count("execute") == 2
+    assert json.loads(artifact.read_text()) == {
+        "source_module": "main.py",
+        "table": "cat.schema.table",
+        "where": "id = 1",
+        "writes": [["format", "parquet"], ["mode", "overwrite"], ["save", destination]],
+    }
+    executed = nbformat.read(output, as_version=4)
+    assert [cell.source for cell in executed.cells] == [
+        cell.source for cell in notebook.cells
+    ]
+    assert executed.cells[-1].source == export.source
+    assert executed.cells[-2].execution_count == 1
+    assert executed.cells[-1].execution_count == 2
+    assert executed.cells[-1].outputs[0].text == (
+        f"Exported cat.schema.table to {destination} as parquet\n"
+    )
