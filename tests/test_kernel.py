@@ -897,13 +897,16 @@ def test_classic_initial_sync_failure_requires_an_explicit_retry(
         assert failed["ename"] == "SyncError"
         assert upload.call_count == 2
         assert executor.execute.call_args_list == setup_calls
-        assert not FileCache(project).has_any_changed([source])
+        assert not FileCache(project).cache_path.exists()
         assert not file_sync._synced
+        assert mock_kernel._sync_recovery_pending
 
         retried = asyncio.run(mock_kernel.do_execute(code, silent=True))
 
     assert source.read_text() == "value = 42\n"
     assert retried["status"] == "ok"
+    assert not FileCache(project).has_any_changed([source])
+    assert file_sync._synced
     assert upload.call_count == 4
     assert executor.execute.call_args_list == [
         *setup_calls,
