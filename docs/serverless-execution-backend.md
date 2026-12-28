@@ -1,8 +1,8 @@
 # Serverless Execution Backend Investigation
 
-This design note records proposals for the former runner CLI. Its commands
-have been retired. For current steps, use the
-[Jupyter migration guide](../examples/table-exporter/README.md#migrate-existing-files-to-jupyter).
+This investigation compares Databricks compute backends for Jupyter and
+batch workloads. See the [workflow guide](./choose-a-workflow.md) for the
+supported Jupyter workflows.
 
 Research date: 2026-05-24.
 Official reference review date: 2026-05-27.
@@ -40,7 +40,7 @@ serverless compute.
 
 Serverless compute can complement this project for specific non-interactive
 paths, but it is not a drop-in backend for the current Jupyter kernel contract.
-The default Classic kernel and runner rely on the Databricks Command Execution
+The default Classic kernel relies on the Databricks Command Execution
 API, which creates a stateful execution context on a configured `cluster_id` and
 then executes sequential Python commands in that context. The official
 Databricks Command Execution API reference documents that it runs commands on
@@ -49,14 +49,12 @@ does not support serverless compute.
 
 The original proposal recommended these steps.
 
-1. Keep the default Jupyter kernel and current runner behavior on classic
-   all-purpose clusters.
+1. Keep the default Jupyter kernel on Classic all-purpose clusters.
 2. Consider a separate SQL-only backend using the Statement Execution API and a
    SQL warehouse ID.
-3. Consider a separate batch backend for `databricks-run`, with compatibility
-   alias support for `run-py`, `run-db-py`, and `run-ipynb`, using serverless
-   Lakeflow Jobs if file staging, dependency configuration, timeout/cancel
-   handling, cleanup, and output capture are redesigned for workspace files,
+3. Consider a separate batch backend using serverless Lakeflow Jobs if file
+   staging, dependency configuration, timeout and cancellation handling,
+   cleanup, and output capture are redesigned for workspace files,
    Unity Catalog volumes, cloud object storage, or Git-backed tasks.
 4. Use the opt-in SSH kernel for interactive Serverless Python and Spark.
    Reconsider replacing the Classic default when a public stateful command API
@@ -80,14 +78,14 @@ remote execution context.
 
 ## 4. Serverless-Capable Surfaces
 
-| Surface                                  | Serverless fit                                | Useful for this project                 | Main limitation                                                      |
-| ---------------------------------------- | --------------------------------------------- | --------------------------------------- | -------------------------------------------------------------------- |
-| Command Execution API                    | No                                            | Current kernel and runner backend       | Classic all-purpose clusters only.                                   |
-| Statement Execution API                  | Yes, through SQL warehouses                   | SQL-only execution path                 | SQL statements only; no Python state, magics, or synchronized files. |
-| Lakeflow Jobs / Jobs API                 | Yes, for supported task types                 | Batch script or notebook runs           | Job/task lifecycle, not low-latency per-cell execution.              |
-| Python script task on serverless Jobs    | Yes, through Jobs/Lakeflow serverless compute | Single-file batch `databricks-run` path | Requires staging an accessible file and capturing job-run output.    |
-| Serverless notebooks in Databricks UI    | Yes                                           | Evidence for interactive support        | UI flow, not a public Command Execution equivalent.                  |
-| Spark Connect / Databricks Connect style | Serverless uses Spark Connect APIs            | Possible future separate mode           | Python runs locally; only Spark operations execute remotely.         |
+| Surface                                  | Serverless fit                                | Useful for this project          | Main limitation                                                      |
+| ---------------------------------------- | --------------------------------------------- | -------------------------------- | -------------------------------------------------------------------- |
+| Command Execution API                    | No                                            | Classic kernel backend           | Classic all-purpose clusters only.                                   |
+| Statement Execution API                  | Yes, through SQL warehouses                   | SQL-only execution path          | SQL statements only; no Python state, magics, or synchronized files. |
+| Lakeflow Jobs / Jobs API                 | Yes, for supported task types                 | Batch script or notebook runs    | Job/task lifecycle, not low-latency per-cell execution.              |
+| Python script task on serverless Jobs    | Yes, through Jobs/Lakeflow serverless compute | Single-file batch execution      | Requires staging an accessible file and capturing job-run output.    |
+| Serverless notebooks in Databricks UI    | Yes                                           | Evidence for interactive support | UI flow, not a public Command Execution equivalent.                  |
+| Spark Connect / Databricks Connect style | Serverless uses Spark Connect APIs            | Possible future separate mode    | Python runs locally; only Spark operations execute remotely.         |
 
 ## 5. API Findings
 
@@ -137,8 +135,7 @@ Sources:
 
 ### 5.4. Python Single-File Batch Execution
 
-One historical batch proposal used
-`databricks-run --backend serverless-job script.py` to stage one Python file
+One historical batch proposal would stage one Python file
 to a Databricks-accessible location, submit a serverless Jobs task with
 `spark_python_task.python_file`, poll the run, and return status plus captured
 logs or run output.

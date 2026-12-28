@@ -123,9 +123,7 @@ sync. A companion MCP server can call `DatabricksExecutor` on Classic and
 owns its own transport, authentication, session storage, and output files.
 
 Run local notebooks with `jupyter execute` or open them in your Jupyter editor.
-The
-[table-exporter example](../examples/table-exporter/README.md#migrate-existing-files-to-jupyter)
-covers script and notebook migration.
+Follow the [local-first notebook example](../examples/README.md#local-first).
 [Papermill](https://papermill.readthedocs.io/) can pass parameters to a notebook
 through the Classic Jupyter kernel.
 
