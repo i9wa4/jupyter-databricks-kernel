@@ -26,11 +26,7 @@ def run(
     where_clause: str = "",
     spark: SparkSession | None = None,
 ) -> None:
-    """Export an existing table to DBFS/S3.
-
-    Suitable for `uv run databricks-run` and interactive Databricks notebook use.
-    The `run-ipynb` command remains available as a compatibility alias.
-    """
+    """Export an existing table to DBFS or S3 using a Spark session."""
     table_name = validate_table_name(table_name)
     output_path = validate_output_path(output_path)
     spark = spark or _get_active_spark()

@@ -120,10 +120,8 @@ For a custom prefix outside that launcher's search path, add
 - Open a local notebook in a Jupyter editor or run it to a separate output
   file with `jupyter execute`. Follow the
   [local-first example](./examples/README.md#local-first).
-- Run scripts and notebooks directly on Classic. Start with the
-  [table-exporter example](./examples/table-exporter/) or
-  `databricks-run --help`. `databricks-run --serverless` exits with an
-  unsupported-backend error.
+- Export a table using a local notebook and the same Jupyter runner or
+  editor. Follow the [table-exporter example](./examples/table-exporter/).
 - Compare native SSH, Databricks Connect, Bundles, Jobs, and IDE options in the
   [decision guide](./docs/choose-a-workflow.md).
 

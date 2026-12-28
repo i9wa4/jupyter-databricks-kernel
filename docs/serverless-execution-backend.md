@@ -1,5 +1,9 @@
 # Serverless Execution Backend Investigation
 
+This design note records proposals for the former runner CLI. Its commands
+have been retired. For current steps, use the
+[Jupyter migration guide](../examples/table-exporter/README.md#migrate-existing-files-to-jupyter).
+
 Research date: 2026-05-24.
 Official reference review date: 2026-05-27.
 
@@ -43,7 +47,7 @@ Databricks Command Execution API reference documents that it runs commands on
 running Databricks clusters, supports only classic all-purpose clusters, and
 does not support serverless compute.
 
-Recommended path:
+The original proposal recommended these steps.
 
 1. Keep the default Jupyter kernel and current runner behavior on classic
    all-purpose clusters.
@@ -133,9 +137,8 @@ Sources:
 
 ### 5.4. Python Single-File Batch Execution
 
-A narrow serverless Python feature is plausible as batch execution, not as a
-kernel backend. A runner such as
-`databricks-run --backend serverless-job script.py` could stage one Python file
+One historical batch proposal used
+`databricks-run --backend serverless-job script.py` to stage one Python file
 to a Databricks-accessible location, submit a serverless Jobs task with
 `spark_python_task.python_file`, poll the run, and return status plus captured
 logs or run output.

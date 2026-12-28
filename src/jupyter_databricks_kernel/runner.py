@@ -1,4 +1,4 @@
-"""CLI runner and library interface for Databricks code execution."""
+"""Library helpers for Databricks code execution."""
 
 from __future__ import annotations
 
@@ -9,9 +9,8 @@ import shutil
 import uuid
 from datetime import datetime, timedelta
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, cast
+from typing import TYPE_CHECKING, Any, Literal
 
-from ._deprecation import warn_if_python_311
 from .sync import FileSync
 
 if TYPE_CHECKING:
@@ -111,7 +110,7 @@ def run_file(
         ExecutionResult from the selected runner.
 
     Raises:
-        ValueError: If the format is unsupported or --inplace is invalid.
+        ValueError: If the format is unsupported or inplace is invalid.
     """
     run_format = detect_run_format(path, explicit_format)
     if inplace and run_format != "ipynb":
@@ -173,8 +172,7 @@ def run_ipynb(
 ) -> ExecutionResult:
     """Execute all code cells of a notebook and return combined output.
 
-    Does NOT modify the notebook file. Use cli_run_ipynb with --inplace to
-    write cell outputs back to the notebook.
+    To write cell outputs back to the notebook, use run_file with inplace=True.
 
     Args:
         path: Path to the .ipynb notebook to execute.
@@ -340,134 +338,8 @@ def write_output(
     return out_path
 
 
-def _cli_dispatch(default_format: RunFormat | None = None) -> None:
-    """Shared dispatch logic for CLI entry points.
-
-    Args:
-        default_format: Optional format selected by a legacy entry point.
-    """
-    import argparse
-    import sys
-
-    from .config import Config
-    from .executor import DatabricksExecutor, ExecutionResult
-
-    warn_if_python_311()
-    configure_cli_logging()
-
-    parser = argparse.ArgumentParser()
-    parser.add_argument("file", help="path to the file to execute")
-    parser.add_argument(
-        "--format",
-        choices=["py", "db-py", "ipynb"],
-        default=None,
-        help="input format override (default: infer from file extension)",
-    )
-    parser.add_argument(
-        "--inplace",
-        action="store_true",
-        help="write ipynb cell outputs back into the notebook",
-    )
-    parser.add_argument(
-        "--output-dir",
-        default=".cache/outputs",
-        help="directory to write output file into (default: .cache/outputs)",
-    )
-    parser.add_argument(
-        "--timeout",
-        type=int,
-        default=600,
-        help="execution timeout in seconds (default: 600)",
-    )
-    parser.add_argument(
-        "--serverless",
-        action="store_true",
-        help="request Databricks serverless execution for non-interactive runs",
-    )
-    parsed = parser.parse_args()
-    file_path = Path(parsed.file)
-    output_dir = parsed.output_dir
-    timeout = timedelta(seconds=parsed.timeout)
-    explicit_format = cast(RunFormat | None, parsed.format or default_format)
-
-    if parsed.serverless:
-        parser.error(
-            "--serverless is recognized but not available yet. "
-            "The current runner uses Databricks Command Execution on classic "
-            "all-purpose clusters; see docs/serverless-execution-backend.md."
-        )
-
-    config = Config.load()
-    executor = DatabricksExecutor(config)
-    file_sync: FileSync | None = None
-    try:
-        try:
-            file_sync = prepare_project(config, executor)
-            result = run_file(
-                file_path,
-                executor,
-                timeout=timeout,
-                explicit_format=explicit_format,
-                inplace=parsed.inplace,
-            )
-        except Exception as e:
-            result = ExecutionResult(status="error", error=str(e))
-        write_output(result, file_path, output_dir)
-    finally:
-        if file_sync is not None:
-            file_sync.cleanup()
-        executor.destroy_context()
-    if result.status == "error":
-        sys.exit(1)
-
-
-def cli_run() -> None:
-    """Unified CLI entry point for databricks-run."""
-    _cli_dispatch()
-
-
-def cli_run_py() -> None:
-    """CLI entry point for run-py.
-
-    Usage: run-py <path> [--output-dir DIR]
-
-    Executes a .py file on the cluster. Output is written to
-    <output-dir>/<stem>.<YYYYMMDDTHHMMSS>.output.md (default output-dir:
-    ".cache/outputs"). Default execution timeout is 10 minutes; the cluster
-    command is cancelled on timeout. Exits with code 1 on error or timeout.
-    """
-    _cli_dispatch("py")
-
-
-def cli_run_db_py() -> None:
-    """CLI entry point for run-db-py.
-
-    Usage: run-db-py <path> [--output-dir DIR]
-
-    Executes a Databricks .py notebook on the cluster. Output is written to
-    <output-dir>/<stem>.<YYYYMMDDTHHMMSS>.output.md (default output-dir:
-    ".cache/outputs"). Default execution timeout is 10 minutes; the cluster
-    command is cancelled on timeout. Exits with code 1 on error or timeout.
-    """
-    _cli_dispatch("db-py")
-
-
-def cli_run_ipynb() -> None:
-    """CLI entry point for run-ipynb.
-
-    Usage: run-ipynb <path> [--inplace] [--output-dir DIR]
-
-    Without --inplace: executes cells and writes combined output to
-    <output-dir>/<stem>.<YYYYMMDDTHHMMSS>.output.md (default output-dir:
-    ".cache/outputs").
-    With --inplace: writes cell outputs back into the notebook (backup at
-    <path>.bak).
-
-    Default execution timeout per cell is 10 minutes; the cluster command is
-    cancelled on timeout. Exits with code 1 on error or timeout.
-    """
-    _cli_dispatch("ipynb")
-
-
 if __name__ == "__main__":
-    cli_run()
+    raise SystemExit(
+        "The Databricks runner CLI has been removed. "
+        "Run a notebook with jupyter execute."
+    )
