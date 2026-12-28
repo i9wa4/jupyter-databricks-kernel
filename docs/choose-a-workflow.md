@@ -122,10 +122,12 @@ The package reads its own JSON filename and excludes `.databricks/` from
 sync. A companion MCP server can call `DatabricksExecutor` on Classic and
 owns its own transport, authentication, session storage, and output files.
 
-For CLI options and compatibility entry points, use `databricks-run --help`
-or the corresponding `run-py`, `run-db-py`, or `run-ipynb` help.
-[Papermill](https://papermill.readthedocs.io/) can pass parameters to a
-notebook through the Classic Jupyter kernel.
+Run local notebooks with `jupyter execute` or open them in your Jupyter editor.
+The
+[table-exporter example](../examples/table-exporter/README.md#migrate-existing-files-to-jupyter)
+covers script and notebook migration.
+[Papermill](https://papermill.readthedocs.io/) can pass parameters to a notebook
+through the Classic Jupyter kernel.
 
 ## 6. File sync configuration
 

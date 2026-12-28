@@ -60,8 +60,10 @@ Use a supported `dbfs:/...` or `s3://...` destination you are authorized to
 overwrite. Spark overwrites the remote destination. The executed notebook is
 a separate local file and contains the cell outputs.
 
-Run the notebook in your Jupyter editor or from the terminal. For Classic,
-replace `databricks-serverless-ssh` with `databricks` in the command.
+Open the same `development.ipynb` in JupyterLab or Jupyter Notebook and
+select **Databricks Serverless SSH**. The command below selects that same
+kernel. For Classic, pick **Databricks** in your editor or use `databricks`
+as the kernel name in the command.
 
 ```bash
 kernel=databricks-serverless-ssh
@@ -73,6 +75,9 @@ jupyter execute development.ipynb \
   --output="$output" || exit 1
 test -f "$output.ipynb" || exit 1
 ```
+
+<!-- rumdl-disable-next-line MD033 -->
+<a name="migrate-existing-files-to-jupyter"></a>
 
 ### 3.1. Migrate existing files to Jupyter
 

@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import logging
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -468,3 +470,24 @@ def test_runner_console_scripts_are_absent() -> None:
         not target.startswith("jupyter_databricks_kernel.runner:")
         for target in scripts.values()
     )
+
+
+def test_retired_runner_module_fails_with_migration_notice(tmp_path: Path) -> None:
+    source = tmp_path / "script.py"
+    source.write_text("from pathlib import Path\nPath('ran').touch()\n")
+    original = source.read_bytes()
+
+    result = subprocess.run(  # noqa: S603
+        [sys.executable, "-m", "jupyter_databricks_kernel.runner", str(source)],
+        cwd=tmp_path,
+        check=False,
+        text=True,
+        capture_output=True,
+        timeout=15,
+    )
+
+    assert result.returncode == 1
+    assert "jupyter execute" in result.stderr
+    assert not result.stdout
+    assert source.read_bytes() == original
+    assert list(tmp_path.iterdir()) == [source]

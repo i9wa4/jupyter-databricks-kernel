@@ -336,3 +336,10 @@ def write_output(
 
     out_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
     return out_path
+
+
+if __name__ == "__main__":
+    raise SystemExit(
+        "The Databricks runner CLI has been removed. "
+        "Run a notebook with jupyter execute."
+    )
