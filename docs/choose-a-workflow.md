@@ -151,7 +151,10 @@ limits. `use_gitignore` defaults to `true`. ZIP compression accepts levels
 the selected paths and exclude generated files, local environments, and large
 data before increasing a timeout.
 
-### Classic extraction safety
+<!-- rumdl-disable-next-line MD033 -->
+<a name="classic-extraction-safety"></a>
+
+### 6.1. Classic extraction safety
 
 Use a dedicated absolute, driver-local extraction directory if you set
 `sync.workspace_extract_dir`. The `JUPYTER_DATABRICKS_KERNEL_EXTRACT_DIR`

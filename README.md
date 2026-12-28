@@ -31,7 +31,10 @@ flowchart LR
 <!-- rumdl-disable-next-line MD033 -->
 <a name="3-quick-start"></a>
 
-## Quick start
+<!-- rumdl-disable-next-line MD033 -->
+<a name="quick-start"></a>
+
+## 1. Quick start
 
 Use Python 3.11 or later and install the kernel in a local Python environment.
 For Jupyter execution from a terminal, use a Jupyter environment with
@@ -47,7 +50,10 @@ Python commands with `uv run`.
 <!-- rumdl-disable-next-line MD033 -->
 <a name="13-serverless-ssh-kernel"></a>
 
-### Serverless SSH
+<!-- rumdl-disable-next-line MD033 -->
+<a name="serverless-ssh"></a>
+
+### 1.1. Serverless SSH
 
 You need Databricks CLI v1.30.0 on `PATH`, a named direct workspace OAuth
 profile, and a workspace that allows
@@ -71,7 +77,10 @@ ID.
 <!-- rumdl-disable-next-line MD033 -->
 <a name="51-cluster-id"></a>
 
-### Classic
+<!-- rumdl-disable-next-line MD033 -->
+<a name="classic"></a>
+
+### 1.2. Classic
 
 Choose Classic when you have access to an all-purpose cluster. Sign in to
 the workspace and select your cluster.
@@ -88,7 +97,10 @@ kernel. Select the other kernelspec explicitly to change compute routes.
 
 [Classic authentication and cluster selection](./docs/choose-a-workflow.md#5-classic-routing)
 
-### Find your kernel
+<!-- rumdl-disable-next-line MD033 -->
+<a name="find-your-kernel"></a>
+
+### 1.3. Find your kernel
 
 The installer records the Python interpreter that runs it. Run
 `jupyter kernelspec list` in the environment that launches your terminal
@@ -99,7 +111,10 @@ For a custom prefix outside that launcher's search path, add
 `jupyter --paths` and `jupyter kernelspec list` from the launcher. Use
 `python -m jupyter_databricks_kernel.install --help` for installation options.
 
-## Choose a workflow
+<!-- rumdl-disable-next-line MD033 -->
+<a name="choose-a-workflow"></a>
+
+## 2. Choose a workflow
 
 - Open a local notebook in a Jupyter editor or run it to a separate output
   file with `jupyter execute`. Follow the
@@ -114,7 +129,10 @@ For a custom prefix outside that launcher's search path, add
 <!-- rumdl-disable-next-line MD033 -->
 <a name="52-sync-settings"></a>
 
-## Project files and execution limits
+<!-- rumdl-disable-next-line MD033 -->
+<a name="project-files-and-execution-limits"></a>
+
+## 3. Project files and execution limits
 
 Open only a local directory approved for transfer. Keep credentials and
 local-only data outside it. File selection respects `.gitignore` by default.
@@ -133,7 +151,10 @@ results remain unverified. Interactive prompts and widgets are unsupported.
 If a cell may have run
 without returning a result, check its effects before choosing a manual retry.
 
-## Development
+<!-- rumdl-disable-next-line MD033 -->
+<a name="development"></a>
+
+## 4. Development
 
 [Contributing](CONTRIBUTING.md) · [Releasing](RELEASING.md) ·
 [Apache License 2.0](LICENSE)
