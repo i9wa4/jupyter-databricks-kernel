@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock, patch
+from pathlib import Path
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from databricks.sdk.errors import BadRequest, PermissionDenied, ResourceDoesNotExist
+from databricks.sdk.service.compute import CommandStatus
 
+from jupyter_databricks_kernel.config import Config
 from jupyter_databricks_kernel.executor import DatabricksExecutor, ExecutionResult
 from jupyter_databricks_kernel.kernel import DatabricksKernel
-from jupyter_databricks_kernel.sync import FileSync, SetupError, SyncStats
+from jupyter_databricks_kernel.sync import FileCache, FileSync, SetupError, SyncStats
 
 
 @pytest.fixture
@@ -839,6 +842,74 @@ def test_classic_failed_submission_after_reconnect_defers_setup_to_next_cell(
     ] == [("new-context", setup_code), ("new-context", next_command)]
     get_steps.assert_called_once_with("/tmp/new-project.zip")
     assert mock_kernel._last_cluster_zip_path == "/tmp/new-project.zip"
+    assert not mock_kernel._sync_recovery_pending
+
+
+@pytest.mark.parametrize("setup_raises", [False, True], ids=["setup-error", "timeout"])
+def test_classic_initial_sync_failure_requires_an_explicit_retry(
+    mock_kernel: DatabricksKernel,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    setup_raises: bool,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    source = project / "project.py"
+    source.write_text("value = 42\n")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(mock_kernel, "_python_311_notice", None)
+
+    directory = "/tmp/jupyter_databricks_kernel_test-session"
+    client = MagicMock()
+    upload = client.command_execution.execute
+    upload.return_value.result.return_value = MagicMock(
+        status=CommandStatus.FINISHED,
+        results=MagicMock(cause=None, data=directory),
+    )
+    config = Config(cluster_id="test-cluster", base_path=project)
+    file_sync = FileSync(config, session_id="test-session", client=client)
+    steps = [code for _, code in file_sync.get_setup_steps(f"{directory}/project.zip")]
+    ok = ExecutionResult(status="ok", output="")
+    failure = (
+        OSError("Setup timed out")
+        if setup_raises
+        else ExecutionResult(status="error", error="Setup failed")
+    )
+    executor = MagicMock(context_id="shared-context")
+    executor.execute.side_effect = (
+        [ok] * (len(steps) - 1) + [failure] + [ok] * (len(steps) + 1)
+    )
+    mock_kernel._initialized = True
+    mock_kernel.executor = executor
+    mock_kernel.file_sync = file_sync
+    code = "value = 42"
+
+    def run_setup(
+        _message: str, execute: object, setup_code: str, **kwargs: object
+    ) -> ExecutionResult:
+        assert callable(execute)
+        return execute(setup_code, **kwargs)
+
+    setup_calls = [call(step, allow_reconnect=False) for step in steps]
+    with patch.object(mock_kernel, "_run_with_spinner", side_effect=run_setup):
+        failed = asyncio.run(mock_kernel.do_execute(code, silent=True))
+
+        assert failed["ename"] == "SyncError"
+        assert upload.call_count == 2
+        assert executor.execute.call_args_list == setup_calls
+        assert not FileCache(project).has_any_changed([source])
+        assert not file_sync._synced
+
+        retried = asyncio.run(mock_kernel.do_execute(code, silent=True))
+
+    assert source.read_text() == "value = 42\n"
+    assert retried["status"] == "ok"
+    assert upload.call_count == 4
+    assert executor.execute.call_args_list == [
+        *setup_calls,
+        *setup_calls,
+        call(code, on_progress=None),
+    ]
     assert not mock_kernel._sync_recovery_pending
 
 
