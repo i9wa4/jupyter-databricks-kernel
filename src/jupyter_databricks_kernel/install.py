@@ -6,7 +6,9 @@ import argparse
 import json
 import sys
 import tempfile
+from os.path import realpath
 from pathlib import Path
+from shlex import quote
 from typing import Any, TypedDict
 
 from .serverless_poc import PoCError
@@ -59,15 +61,22 @@ def install_kernel(
             json.dump(spec, f, indent=2)
 
         ksm = KernelSpecManager()
-        ksm.install_kernel_spec(
+        dest = ksm.install_kernel_spec(
             str(kernel_dir),
             kernel_name=name,
             user=user,
             prefix=prefix,
         )
 
-    dest = ksm.get_kernel_spec(name).resource_dir
     print(f"Installed kernelspec {name} in {dest}")
+    kernels_dir = Path(dest).parent
+    search_dirs = {Path(realpath(directory)) for directory in ksm.kernel_dirs}
+    if Path(realpath(kernels_dir)) not in search_dirs:
+        data_dir = quote(str(kernels_dir.parent.absolute()))
+        print(
+            "Note: This kernelspec is outside this environment's Jupyter search path. "
+            f"Add {data_dir} to JUPYTER_PATH when launching Jupyter."
+        )
 
 
 def main() -> None:
