@@ -11,7 +11,7 @@ Jupyter channels. Its Phase 0 is transport-first; #388 is sync-first.
 This document specifies file-sync acceptance and does not change #374's
 transport spike sequence.
 
-## Proposed boundary
+## 1. Proposed boundary
 
 Keep the frontend and Jupyter kernel adapter local. For one notebook session,
 use one Databricks CLI SSH connection to a persistent Python process on
@@ -51,7 +51,7 @@ remote deletion; `--full` discards the prior snapshot and can leave stale remote
 files; and a same-size change with unchanged mtime can be missed. These are
 source-level predictions, not observed serverless results.
 
-## Live-run gate
+## 2. Live-run gate
 
 A live PoC needs separate approval of a nonproduction workspace host and CLI
 profile authenticated as an ordinary user, effective SSH and Workspace
@@ -82,7 +82,7 @@ cannot be observed well enough to enforce the agreed rule. Verify terminal
 state and report any lagging final bill separately. A timeout ends compute
 but does not prove artifact cleanup or cap billed usage.
 
-## File-sync fixture and observations
+## 3. File-sync fixture and observations
 
 Use a disposable local project outside this repository. Apply the existing
 kernel's `.gitignore`, exclude, and size selection rules; always exclude
@@ -109,15 +109,15 @@ mismatch.
 After each completed sync, verify the exact remote inventory and use `open()`
 in the next cell to check bytes and required absence:
 
-| Step | Local change | Required remote state |
-| --- | --- | --- |
-| 1 | `a.py=A0`, `b.txt=B0` | `a.py=A0`, `b.txt=B0`, `sentinel.keep=S` |
-| 2 | Add `c.py=C0`; change `a.py=A1` | `a.py=A1`, `b.txt=B0`, `c.py=C0`, `sentinel.keep=S` |
-| 3 | Rename `c.py` to `d.py`; remove `b.txt` | `a.py=A1`, `d.py=C0`, `sentinel.keep=S`; `b.txt`, `c.py` absent |
-| 4 | Exclude previously owned `d.py` | `a.py=A1`, `sentinel.keep=S`; `d.py` absent |
-| 5 | Change `a.py=A2` without changing size or mtime | `a.py=A2`, `sentinel.keep=S` |
-| 6 | Add and sync owned `stale.txt=T` | `a.py=A2`, `stale.txt=T`, `sentinel.keep=S` |
-| 7 | Remove local `stale.txt`, then run `--full` | `a.py=A2`, `sentinel.keep=S`; `stale.txt` absent |
+| Step | Local change                                    | Required remote state                                           |
+| ---- | ----------------------------------------------- | --------------------------------------------------------------- |
+| 1    | `a.py=A0`, `b.txt=B0`                           | `a.py=A0`, `b.txt=B0`, `sentinel.keep=S`                        |
+| 2    | Add `c.py=C0`; change `a.py=A1`                 | `a.py=A1`, `b.txt=B0`, `c.py=C0`, `sentinel.keep=S`             |
+| 3    | Rename `c.py` to `d.py`; remove `b.txt`         | `a.py=A1`, `d.py=C0`, `sentinel.keep=S`; `b.txt`, `c.py` absent |
+| 4    | Exclude previously owned `d.py`                 | `a.py=A1`, `sentinel.keep=S`; `d.py` absent                     |
+| 5    | Change `a.py=A2` without changing size or mtime | `a.py=A2`, `sentinel.keep=S`                                    |
+| 6    | Add and sync owned `stale.txt=T`                | `a.py=A2`, `stale.txt=T`, `sentinel.keep=S`                     |
+| 7    | Remove local `stale.txt`, then run `--full`     | `a.py=A2`, `sentinel.keep=S`; `stale.txt` absent                |
 
 A CLI-only miss at step 5 or 7 fails exact mirroring, not the SSH execution
 hypothesis. Import or reload present modules separately to check code
@@ -137,7 +137,7 @@ drift or an unowned existing path. During recovery, accept only the last
 verified or intended bytes for an owned path; otherwise require manual review.
 Never infer success from a partial write or a local CLI snapshot alone.
 
-## Cell execution gate
+## 4. Cell execution gate
 
 For each cell, record the requested snapshot ID and start in `BLOCKED`.
 Advance through `SYNCING` and `VERIFYING` only while the same canonical host,
@@ -157,19 +157,19 @@ session or resolves the outcome. A failed/partial-sync test must observe zero
 submissions; a successful retry must observe one. A post-dispatch disconnect
 test must observe `UNKNOWN` and no automatic second submission.
 
-## Backend acceptance after file visibility
+## 5. Backend acceptance after file visibility
 
 Only after file visibility passes, observe these outcomes on the same
 persistent Python process:
 
-| Test | Pass observation | Fail observation |
-| --- | --- | --- |
-| State | Cell 1 sets `x=41`; cell 2 returns `42` for `x+1` with the same process ID | State missing or process changes between cells |
-| Project root | `cwd`, import root, `open("a.py")`, and a newly imported `a.__file__` resolve inside the canonical remote root | File or import resolves elsewhere |
-| Outputs | Distinct stdout, stderr, display, and exception cells produce the corresponding Jupyter output/error messages | Missing, misrouted, or duplicate messages |
-| Interrupt | A running cell stops on interrupt and a later cell can execute | Cell continues or session cannot recover |
-| Restart | A new process ID starts, `x` is absent, and a new cell can import the synced fixture | Old state persists or import fails |
-| Tunnel loss | Before dispatch, zero submissions; after dispatch, `UNKNOWN` and no automatic replay | Cell silently retries or claims unobserved success/failure |
+| Test         | Pass observation                                                                                               | Fail observation                                           |
+| ------------ | -------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------- |
+| State        | Cell 1 sets `x=41`; cell 2 returns `42` for `x+1` with the same process ID                                     | State missing or process changes between cells             |
+| Project root | `cwd`, import root, `open("a.py")`, and a newly imported `a.__file__` resolve inside the canonical remote root | File or import resolves elsewhere                          |
+| Outputs      | Distinct stdout, stderr, display, and exception cells produce the corresponding Jupyter output/error messages  | Missing, misrouted, or duplicate messages                  |
+| Interrupt    | A running cell stops on interrupt and a later cell can execute                                                 | Cell continues or session cannot recover                   |
+| Restart      | A new process ID starts, `x` is absent, and a new cell can import the synced fixture                           | Old state persists or import fails                         |
+| Tunnel loss  | Before dispatch, zero submissions; after dispatch, `UNKNOWN` and no automatic replay                           | Cell silently retries or claims unobserved success/failure |
 
 Record cell IDs, snapshot IDs, process IDs, command submissions, observed
 messages, and terminal states. A lost remote process may report a dead kernel
@@ -184,3 +184,31 @@ path. Advance the manifest only after remote readback. Fixture cleanup is
 limited to PoC-owned `a.py`, `b.txt`, `c.py`, `d.py`, `stale.txt`, and exact
 fixture-created cache entries; verify the sentinel again and leave the
 destination and its parent in place.
+
+## 6. Local contract harness
+
+`serverless_poc.py` is a transport-injected, local-only implementation of the
+sync-before-dispatch gate. It freezes selected bytes using the existing file
+selection and size rules, reconciles owned files, verifies inventory and byte
+readback, and submits each cell once to an injected persistent Python session.
+The session must expose its identity, session ID, working directory, and import
+root. A sync or identity failure blocks dispatch; a lost response after dispatch
+marks the session `UNKNOWN` and blocks later cells. Run its in-memory fixture
+with `uv run pytest tests/test_serverless_poc.py`.
+
+This harness has no Databricks Workspace Files or CLI SSH adapter and is not
+selected by the Jupyter kernel. Its ownership manifest and retry journal are
+in memory, so they do not survive a local process restart. The local tests do
+not establish remote file visibility, SSH transport, outputs, interrupt,
+restart, or live serverless behavior. Those remain subject to the live-run gate
+and backend acceptance tests above.
+
+An adapter must enforce relative-path mapping inside the dedicated Workspace
+root and verify that uploaded `.py` files remain files rather than being
+converted to notebooks. It must verify module origins inside the remote root.
+The current credential scan catches only obvious candidates; it is not a
+general secret detector. The fixture rejects symlinks anywhere in the source
+tree, including excluded directories. It prevents overwriting a newly created
+file that appears after the inventory check, but an owned overwrite or delete
+can still race another writer between readback and mutation. A production
+adapter needs conditional writes or a stricter ownership protocol.
