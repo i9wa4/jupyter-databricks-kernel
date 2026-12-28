@@ -254,16 +254,22 @@ class ServerlessSSHExecutor:
                     limit=FRAME_LIMIT, loop=loop
                 )
 
-        transport, protocol = await loop.subprocess_exec(
-            ssh_protocol,
-            *command,
-            env=launch.env,
-            cwd=launch.cwd,
-            stdin=asyncio.subprocess.PIPE,
-            stdout=asyncio.subprocess.PIPE,
-            stderr=asyncio.subprocess.DEVNULL,
-            start_new_session=True,
-        )
+        try:
+            transport, protocol = await loop.subprocess_exec(
+                ssh_protocol,
+                *command,
+                env=launch.env,
+                cwd=launch.cwd,
+                stdin=asyncio.subprocess.PIPE,
+                stdout=asyncio.subprocess.PIPE,
+                stderr=asyncio.subprocess.DEVNULL,
+                start_new_session=True,
+            )
+        except FileNotFoundError:
+            # Executable lookup failed after protocol admission, with no child to own.
+            with self._lifecycle:
+                self._ssh_spawn_admitted = False
+            raise
         self._transport = transport
         self._process = asyncio.subprocess.Process(transport, protocol, loop)
 
