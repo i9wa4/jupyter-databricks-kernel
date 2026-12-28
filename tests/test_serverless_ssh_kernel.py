@@ -1566,6 +1566,72 @@ def test_close_retains_projection_while_owned_exit_is_unknown(
     assert project.events() == []
 
 
+def test_missing_ssh_executable_releases_projection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    (project / "payload.txt").write_text("offline fixture")
+    projection = tmp_path / "launch-owned-projection"
+    projection.mkdir()
+    sentinel = projection / "sentinel"
+    sentinel.touch()
+    missing = tmp_path / "missing-ssh-executable"
+    assert not missing.exists()
+
+    class SyntheticLaunch:
+        def __init__(self, profile: str, *, expected_host: str) -> None:
+            assert profile == "synthetic-profile"
+            assert expected_host == "https://unused.invalid"
+            self.cwd = str(projection)
+            self.env: dict[str, str] = {}
+
+        def identity(self, *, read: object) -> tuple[str, str]:
+            return "synthetic-principal", "https://unused.invalid"
+
+        def close(self) -> None:
+            sentinel.unlink()
+            projection.rmdir()
+
+    class SyntheticBinding:
+        profile = "synthetic-profile"
+        host = "https://unused.invalid"
+        principal = "synthetic-principal"
+
+    monkeypatch.setattr(serverless_ssh, "load_binding", SyntheticBinding)
+    monkeypatch.setattr(serverless_ssh, "CLILaunch", SyntheticLaunch)
+    private_config = tmp_path / "uncreated-config"
+    monkeypatch.setattr(
+        serverless_ssh, "binding_path", lambda: private_config / "binding"
+    )
+    monkeypatch.setattr(
+        serverless_ssh, "cli_config_path", lambda: private_config / "cli"
+    )
+    executor = serverless_ssh.ServerlessSSHExecutor(
+        Config(sync=SyncConfig(source=str(project))), "missing-ssh"
+    )
+    monkeypatch.setattr(executor, "_command", lambda *_: [str(missing)])
+
+    async def run() -> None:
+        try:
+            with pytest.raises(PoCError, match="before cell dispatch") as failure:
+                await asyncio.wait_for(executor.execute("42"), 6)
+            assert type(failure.value) is PoCError
+            spawn = executor._ssh_spawn
+            assert spawn is not None and spawn.done()
+            error = spawn.exception()
+            assert isinstance(error, FileNotFoundError)
+            assert error.filename == str(missing)
+            assert executor._process is None
+            assert executor._transport is None
+            assert executor._request_id == 0
+        finally:
+            await asyncio.wait_for(executor.close(), 8)
+
+    asyncio.run(run())
+    assert not projection.exists()
+
+
 def test_normal_close_confirms_exit_and_releases_projection(
     project: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:

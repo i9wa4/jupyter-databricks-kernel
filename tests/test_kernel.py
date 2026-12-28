@@ -3,14 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from unittest.mock import MagicMock, patch
+from pathlib import Path
+from unittest.mock import MagicMock, call, patch
 
 import pytest
 from databricks.sdk.errors import BadRequest, PermissionDenied, ResourceDoesNotExist
+from databricks.sdk.service.compute import CommandStatus
 
+from jupyter_databricks_kernel.config import Config
 from jupyter_databricks_kernel.executor import DatabricksExecutor, ExecutionResult
 from jupyter_databricks_kernel.kernel import DatabricksKernel
-from jupyter_databricks_kernel.sync import FileSync, SetupError, SyncStats
+from jupyter_databricks_kernel.sync import FileCache, FileSync, SetupError, SyncStats
 
 
 @pytest.fixture
@@ -494,26 +497,6 @@ class TestProgressDisplay:
         assert "QUEUED" in text
         assert "5.0s" in text  # Time < 10s shows 1 decimal place
 
-    def test_format_completion_text(self, mock_kernel: DatabricksKernel) -> None:
-        """Test that _format_completion_text formats correctly."""
-        text = mock_kernel._format_completion_text(5.5)
-        assert "Cell executed" in text
-        assert "5.5s" in text
-
-    def test_format_completion_text_with_sync(
-        self, mock_kernel: DatabricksKernel
-    ) -> None:
-        """Test that _format_completion_text includes sync info when set."""
-        # Set sync info (normally set by _sync_files)
-        mock_kernel._sync_info = "Synced 10 files in 2.5s"
-        text = mock_kernel._format_completion_text(3.0)
-        assert "Synced 10 files" in text
-        assert "2.5s" in text
-        assert "Cell executed" in text
-        assert "3.0s" in text
-        # Should have separator line
-        assert "─" in text
-
     def test_execute_sends_progress(self, mock_kernel: DatabricksKernel) -> None:
         """Test that execute sends progress during execution."""
         mock_kernel._initialized = True
@@ -584,9 +567,9 @@ class TestDisplayResults:
         # Check display_data was called
         calls = mock_kernel.send_response.call_args_list
         display_calls = [
-            c
-            for c in calls
-            if c.args[1] == "display_data" and "transient" not in c.args[2]
+            call
+            for call in calls
+            if call.args[1] == "display_data" and "transient" not in call.args[2]
         ]
         assert len(display_calls) == 1
         assert "image/png" in display_calls[0][0][2]["data"]
@@ -612,9 +595,9 @@ class TestDisplayResults:
 
         calls = mock_kernel.send_response.call_args_list
         display_calls = [
-            c
-            for c in calls
-            if c.args[1] == "display_data" and "transient" not in c.args[2]
+            call
+            for call in calls
+            if call.args[1] == "display_data" and "transient" not in call.args[2]
         ]
         assert len(display_calls) == 2
 
@@ -637,9 +620,9 @@ class TestDisplayResults:
 
         calls = mock_kernel.send_response.call_args_list
         display_calls = [
-            c
-            for c in calls
-            if c.args[1] == "display_data" and "transient" not in c.args[2]
+            call
+            for call in calls
+            if call.args[1] == "display_data" and "transient" not in call.args[2]
         ]
         assert len(display_calls) == 1
         assert "text/html" in display_calls[0][0][2]["data"]
@@ -773,7 +756,6 @@ def test_classic_failed_submission_after_reconnect_defers_setup_to_next_cell(
         activity = MagicMock()
         activity.attach_mock(commands.execute, "submit")
         activity.attach_mock(upload, "upload")
-        activity.attach_mock(mock_kernel.send_response, "iopub")
 
         reply = asyncio.run(mock_kernel.do_execute(command, silent=silent))
 
@@ -787,10 +769,7 @@ def test_classic_failed_submission_after_reconnect_defers_setup_to_next_cell(
         assert mock_kernel._last_cluster_zip_path is None
         assert mock_kernel._sync_recovery_pending
         assert not file_sync._synced
-        assert [call[0] for call in activity.mock_calls if call[0] != "iopub"] == [
-            "submit",
-            "submit",
-        ]
+        assert [call[0] for call in activity.mock_calls] == ["submit", "submit"]
         assert [
             (call.kwargs["context_id"], call.kwargs["command"])
             for call in commands.execute.call_args_list
@@ -817,41 +796,18 @@ def test_classic_failed_submission_after_reconnect_defers_setup_to_next_cell(
             (call.args[1], call.args[2])
             for call in mock_kernel.send_response.call_args_list
         ]
-        progress = [
-            (index, call.args[1], call.args[2])
-            for index, call in enumerate(activity.mock_calls)
-            if call[0] == "iopub" and "transient" in call.args[2]
-        ]
         if not silent:
-            assert progress[0][1] == "display_data"
-            assert len({event[2]["transient"]["display_id"] for event in progress}) == 1
-            terminal = [
-                index
-                for index, _, content in progress
-                if content["data"]["text/plain"] == ""
-            ]
-            assert len(terminal) == 1
-            dispatch = next(
-                index
-                for index, _, content in progress
-                if "Dispatching command" in content["data"]["text/plain"]
+            progress = [item for item in iopub if "transient" in item[1]]
+            assert progress[0][0] == "display_data"
+            display_id = progress[0][1]["transient"]["display_id"]
+            assert all(
+                content["transient"]["display_id"] == display_id
+                for _, content in progress
             )
-            submit_indexes = [
-                index
-                for index, call in enumerate(activity.mock_calls)
-                if call[0] == "submit"
-            ]
-            error_index = next(
-                index
-                for index, call in enumerate(activity.mock_calls)
-                if call[0] == "iopub" and call.args[1] == "error"
-            )
-            assert dispatch < submit_indexes[0] < submit_indexes[-1]
-            assert submit_indexes[-1] < terminal[0] < error_index
-
-        iopub = [
-            (kind, content) for kind, content in iopub if "transient" not in content
-        ]
+            assert iopub[: len(progress)] == progress
+            assert iopub[len(progress)] == ("clear_output", {"wait": False})
+            assert iopub.count(("clear_output", {"wait": False})) == 1
+            iopub = iopub[len(progress) + 1 :]
         assert iopub == (
             []
             if silent
@@ -877,7 +833,7 @@ def test_classic_failed_submission_after_reconnect_defers_setup_to_next_cell(
         next_reply = asyncio.run(mock_kernel.do_execute(next_command, silent=True))
 
     assert next_reply["status"] == "ok"
-    assert [call[0] for call in activity.mock_calls if call[0] != "iopub"] == [
+    assert [call[0] for call in activity.mock_calls] == [
         "submit",
         "submit",
         "upload",
@@ -890,6 +846,77 @@ def test_classic_failed_submission_after_reconnect_defers_setup_to_next_cell(
     ] == [("new-context", setup_code), ("new-context", next_command)]
     get_steps.assert_called_once_with("/tmp/new-project.zip")
     assert mock_kernel._last_cluster_zip_path == "/tmp/new-project.zip"
+    assert not mock_kernel._sync_recovery_pending
+
+
+@pytest.mark.parametrize("setup_raises", [False, True], ids=["setup-error", "timeout"])
+def test_classic_initial_sync_failure_requires_an_explicit_retry(
+    mock_kernel: DatabricksKernel,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    setup_raises: bool,
+) -> None:
+    project = tmp_path / "project"
+    project.mkdir()
+    source = project / "project.py"
+    source.write_text("value = 42\n")
+    monkeypatch.setenv("XDG_CACHE_HOME", str(tmp_path / "cache"))
+    monkeypatch.setattr(mock_kernel, "_python_311_notice", None)
+
+    directory = "/tmp/jupyter_databricks_kernel_test-session"
+    client = MagicMock()
+    upload = client.command_execution.execute
+    upload.return_value.result.return_value = MagicMock(
+        status=CommandStatus.FINISHED,
+        results=MagicMock(cause=None, data=directory),
+    )
+    config = Config(cluster_id="test-cluster", base_path=project)
+    file_sync = FileSync(config, session_id="test-session", client=client)
+    steps = [code for _, code in file_sync.get_setup_steps(f"{directory}/project.zip")]
+    ok = ExecutionResult(status="ok", output="")
+    failure = (
+        OSError("Setup timed out")
+        if setup_raises
+        else ExecutionResult(status="error", error="Setup failed")
+    )
+    executor = MagicMock(context_id="shared-context")
+    executor.execute.side_effect = (
+        [ok] * (len(steps) - 1) + [failure] + [ok] * (len(steps) + 1)
+    )
+    mock_kernel._initialized = True
+    mock_kernel.executor = executor
+    mock_kernel.file_sync = file_sync
+    code = "value = 42"
+
+    def run_setup(
+        _message: str, execute: object, setup_code: str, **kwargs: object
+    ) -> ExecutionResult:
+        assert callable(execute)
+        return execute(setup_code, **kwargs)
+
+    setup_calls = [call(step, allow_reconnect=False) for step in steps]
+    with patch.object(mock_kernel, "_run_with_spinner", side_effect=run_setup):
+        failed = asyncio.run(mock_kernel.do_execute(code, silent=True))
+
+        assert failed["ename"] == "SyncError"
+        assert upload.call_count == 2
+        assert executor.execute.call_args_list == setup_calls
+        assert not FileCache(project).cache_path.exists()
+        assert not file_sync._synced
+        assert mock_kernel._sync_recovery_pending
+
+        retried = asyncio.run(mock_kernel.do_execute(code, silent=True))
+
+    assert source.read_text() == "value = 42\n"
+    assert retried["status"] == "ok"
+    assert not FileCache(project).has_any_changed([source])
+    assert file_sync._synced
+    assert upload.call_count == 4
+    assert executor.execute.call_args_list == [
+        *setup_calls,
+        *setup_calls,
+        call(code, on_progress=None),
+    ]
     assert not mock_kernel._sync_recovery_pending
 
 
@@ -1016,36 +1043,58 @@ def test_classic_progress_finishes_before_output(
             if outcome == "unknown":
                 assert reply["ename"] == "UnknownExecution"
 
+    from nbclient import NotebookClient
+    from nbformat.v4 import new_code_cell, new_notebook
+
     calls = [call.args[1:] for call in mock_kernel.send_response.call_args_list]
-    assert calls[0][0] == "stream"
-    assert "FutureWarning: notice" in calls[0][1]["text"]
-    assert mock_kernel._python_311_notice is None
-    assert all(kind != "clear_output" for kind, _ in calls)
-    progress = [
-        (i, kind, message)
-        for i, (kind, message) in enumerate(calls)
-        if "transient" in message
+    (finish,) = [
+        index for index, (kind, _) in enumerate(calls) if kind == "clear_output"
     ]
-    assert progress[0][1] == "display_data"
-    assert "Initializing connection" in progress[0][2]["data"]["text/plain"]
-    assert len({message["transient"]["display_id"] for _, _, message in progress}) == 1
-    assert all(kind == "update_display_data" for _, kind, _ in progress[1:])
-    finish, _, message = progress[-1]
-    text = message["data"]["text/plain"]
-    if outcome == "ok":
-        assert "Cell executed" in text
-        assert calls[finish + 1][1]["text"] == "result"
-    else:
-        assert text == ""
-        assert (
-            sum(message["data"]["text/plain"] == "" for _, _, message in progress) == 1
+    assert calls[finish][1] == {"wait": False}
+    progress = calls[:finish]
+    assert progress[0][0] == "display_data"
+    assert "Initializing connection" in progress[0][1]["data"]["text/plain"]
+    assert len({message["transient"]["display_id"] for _, message in progress}) == 1
+    assert all(kind == "update_display_data" for kind, _ in progress[1:])
+    assert all(message["data"]["text/plain"] for _, message in progress)
+
+    cell = new_code_cell("cell")
+    notebook_client = NotebookClient(new_notebook(cells=[cell]))
+    notebook_client.clear_before_next_output = False
+    for kind, message in calls:
+        notebook_client.process_message(
+            {
+                "msg_type": kind,
+                "header": {"msg_type": kind},
+                "content": message,
+                "parent_header": {"msg_id": "cell"},
+            },
+            cell,
+            0,
         )
-        if outcome == "interrupt":
-            assert finish == len(calls) - 1
+    assert cell.outputs[0].output_type == "stream"
+    assert "FutureWarning: notice" in cell.outputs[0].text
+    assert mock_kernel._python_311_notice is None
+    if outcome == "interrupt":
+        assert len(cell.outputs) == 1
+    else:
+        assert len(cell.outputs) == 2
+        persisted = cell.outputs[1]
+        if outcome == "unknown":
+            assert persisted.output_type == "error"
+            assert persisted.ename == "UnknownExecution"
         else:
-            assert calls[finish + 1][0] == (
-                "error" if outcome == "unknown" else "stream"
-            )
+            assert persisted.output_type == "stream"
+            if outcome == "ok":
+                assert (persisted.name, persisted.text) == ("stdout", "result")
+            else:
+                assert persisted.name == "stderr"
+                expected = (
+                    "Configuration error:"
+                    if outcome == "init-error"
+                    else "Setup failed"
+                )
+                assert expected in persisted.text
     assert executor.execute.call_count == (
         0 if outcome in {"init-error", "sync-error"} else 1
     )
@@ -1114,12 +1163,7 @@ def test_classic_terminal_progress_preserves_outcome(
 
     def send(_socket, kind, content) -> None:
         activity.append((kind, content))
-        text = content.get("data", {}).get("text/plain")
-        if (
-            terminal_send_fails
-            and kind == "update_display_data"
-            and (text == "" or "Cell executed" in (text or ""))
-        ):
+        if terminal_send_fails and kind == "clear_output":
             raise OSError("terminal progress transport failed")
 
     mock_kernel.executor.execute.side_effect = execute
@@ -1143,10 +1187,7 @@ def test_classic_terminal_progress_preserves_outcome(
         if "Dispatching command" in content["data"]["text/plain"]
     ]
     terminal = [
-        index
-        for index, _, content in events
-        if not content["data"]["text/plain"]
-        or "Cell executed" in content["data"]["text/plain"]
+        index for index, (kind, _) in enumerate(activity) if kind == "clear_output"
     ]
     assert len(dispatch) == len(terminal) == 1
     assert dispatch[0] < activity.index(("execute", "cell")) < terminal[0]
@@ -1168,3 +1209,104 @@ def test_classic_terminal_progress_preserves_outcome(
     assert mock_kernel._progress_display_id is None
     assert mock_kernel._spinner_index == 0
     assert mock_kernel._sync_info is None
+
+
+@pytest.mark.parametrize("raises", [False, True])
+@pytest.mark.parametrize("silent", [False, True])
+def test_classic_known_reconnect_restore_failure_respects_silent(
+    mock_kernel: DatabricksKernel,
+    caplog: pytest.LogCaptureFixture,
+    silent: bool,
+    raises: bool,
+) -> None:
+    mock_kernel._initialized = True
+    mock_kernel._python_311_notice = None
+    mock_kernel.executor = MagicMock()
+    mock_kernel.file_sync = MagicMock()
+    mock_kernel.file_sync.sync_and_setup.return_value = None
+    mock_kernel.file_sync.get_setup_code.return_value = "restore"
+    mock_kernel._last_cluster_zip_path = "/tmp/previous.zip"
+    restore_failure = (
+        RuntimeError("restore raised")
+        if raises
+        else ExecutionResult(status="error", error="restore rejected")
+    )
+    mock_kernel.executor.execute.side_effect = [
+        ExecutionResult(status="ok", output="result", reconnected=True),
+        restore_failure,
+    ]
+
+    reply = asyncio.run(mock_kernel.do_execute("cell", silent=silent))
+
+    assert reply["status"] == "ok"
+    assert [call.args for call in mock_kernel.executor.execute.call_args_list] == [
+        ("cell",),
+        ("restore",),
+    ]
+    assert mock_kernel.executor.execute.call_args_list[1].kwargs == {
+        "allow_reconnect": False
+    }
+    assert "Failed to restore sys.path:" in caplog.text
+    if silent:
+        mock_kernel.send_response.assert_not_called()
+    else:
+        outputs = [
+            (call.args[2]["name"], call.args[2]["text"])
+            for call in mock_kernel.send_response.call_args_list
+            if call.args[1] == "stream"
+        ]
+        assert outputs[0] == (
+            "stderr",
+            "Session reconnected. Variables have been reset.\n",
+        )
+        assert outputs[1][0] == "stderr"
+        assert "Warning: Failed to restore sys.path:" in outputs[1][1]
+        assert outputs[2:] == [("stdout", "result")]
+
+
+@pytest.mark.parametrize("outcome", ["ok", "unknown", "interrupt"])
+def test_classic_notice_publication_failure_preserves_outcome(mock_kernel, outcome):
+    mock_kernel._initialized = True
+    mock_kernel._python_311_notice = "notice"
+    mock_kernel.file_sync = MagicMock()
+    mock_kernel.file_sync.sync_and_setup.return_value = None
+    mock_kernel.executor = MagicMock()
+    if outcome == "interrupt":
+        mock_kernel.executor.execute.side_effect = KeyboardInterrupt
+    else:
+        mock_kernel.executor.execute.return_value = (
+            ExecutionResult(status="ok", output="result")
+            if outcome == "ok"
+            else ExecutionResult(
+                status="error", error="unknown", reconnected=True, outcome_unknown=True
+            )
+        )
+
+    def publish(_socket, kind, content):
+        if kind == "stream" and "FutureWarning: notice" in content["text"]:
+            raise OSError("notice transport failed")
+
+    mock_kernel.send_response.side_effect = publish
+    if outcome == "interrupt":
+        with pytest.raises(KeyboardInterrupt):
+            asyncio.run(mock_kernel.do_execute("cell", silent=False))
+    else:
+        result = asyncio.run(mock_kernel.do_execute("cell", silent=False))
+        if outcome == "unknown":
+            assert result["ename"] == "UnknownExecution"
+            assert mock_kernel._sync_recovery_pending
+            mock_kernel.file_sync.invalidate_context_setup.assert_called_once_with()
+        else:
+            assert result["status"] == "ok"
+
+    mock_kernel.executor.execute.assert_called_once()
+    assert mock_kernel._python_311_notice is None
+    messages = [call.args[1:] for call in mock_kernel.send_response.call_args_list]
+    assert sum(kind == "clear_output" for kind, _ in messages) == 1
+    assert (
+        sum(
+            kind == "stream" and "FutureWarning: notice" in content["text"]
+            for kind, content in messages
+        )
+        == 1
+    )
