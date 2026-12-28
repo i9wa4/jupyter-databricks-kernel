@@ -1,9 +1,6 @@
-# Contributing to jupyter-databricks-kernel
+# Contributing
 
-Thank you for your interest in contributing to
-jupyter-databricks-kernel!
-
-## 1. Development Setup
+## 1. Development setup
 
 ### 1.1. Prerequisites
 
@@ -17,7 +14,9 @@ jupyter-databricks-kernel!
 nix develop
 ```
 
-This installs all tools, syncs dependencies, and sets up
+For Markdown, run `nix fmt` for rumdl and `nix flake check` for the mdfmt hook.
+
+`nix develop` installs all tools, syncs dependencies, and sets up
 pre-commit hooks automatically.
 
 ### 1.3. Without Nix
@@ -33,16 +32,16 @@ uv sync
 uv run pytest
 ```
 
-### 1.4. Available Commands
+### 1.4. Available commands
 
-| Command              | Description          |
-| -------------------- | -------------------- |
-| `uv sync`            | Sync dependencies    |
-| `uv run pytest`      | Run tests            |
-| `uv run mypy src`    | Type check           |
-| `uv run jupyter-lab` | Start JupyterLab     |
+| Command              | Description       |
+| -------------------- | ----------------- |
+| `uv sync`            | Sync dependencies |
+| `uv run pytest`      | Run tests         |
+| `uv run mypy src`    | Type check        |
+| `uv run jupyter-lab` | Start JupyterLab  |
 
-### 1.5. Dependency Freshness Policy
+### 1.5. Dependency freshness policy
 
 `pyproject.toml` sets `[tool.uv] exclude-newer = "3 days"`, so `uv lock` and
 `uv sync`/`uv add` (when they need to re-resolve) refuse any package version
@@ -52,13 +51,10 @@ before this project can adopt them, mirroring npm/pnpm's `minimumReleaseAge`.
 Background:
 [uv's `exclude-newer` as a supply-chain guard](https://zenn.dev/watany/articles/a81a6122864539).
 
-The 3-day window is intentionally aligned to `.github/dependabot.yml`'s
-minimum `semver-patch-days: 3` cooldown tier, not its `default-days: 7`
-tier: `exclude-newer` only needs to be old enough to admit any version
-Dependabot could plausibly have already opened a PR for, and 3 days is the
-tightest tier Dependabot uses. A wider window (e.g. 7 days) would let CI's
-non-frozen `uv run pytest` re-resolve refuse a patch-level version
-Dependabot already proposed at day 3.
+Dependabot checks for version updates monthly with a seven-day cooldown.
+Review major, minor and patch updates together in the root uv group. Security
+updates use a separate group. Review each PR before merging or scheduling
+auto-merge.
 
 This applies to both the root package and `examples/table-exporter` (a
 separately-locked demo project): each carries its own
@@ -70,7 +66,7 @@ almost always because the version was published within the last 3 days —
 wait a few days, or use `exclude-newer-package` to override the cutoff for
 that one package if there is a specific reason to trust it early.
 
-## 2. Project Structure
+## 2. Project structure
 
 ```text
 src/jupyter_databricks_kernel/
@@ -80,18 +76,18 @@ src/jupyter_databricks_kernel/
 └── config.py      # Configuration loading and validation
 ```
 
-| Module      | Description                                             |
-| ----------- | ------------------------------------------------------- |
-| kernel.py   | Kernel lifecycle, file sync, result formatting          |
-| executor.py | Command Execution API, context management, reconnection |
+| Module      | Description                                                        |
+| ----------- | ------------------------------------------------------------------ |
+| kernel.py   | Kernel lifecycle, file sync, result formatting                     |
+| executor.py | Command Execution API, context management, reconnection            |
 | sync.py     | File collection, hash-based change detection, Command API transfer |
-| config.py   | Environment variables, YAML config, validation          |
+| config.py   | Environment variables, YAML config, validation                     |
 
-## 3. Code Style
+## 3. Code style
 
 This project uses automated tools for code quality.
 
-### 3.1. Linting and Formatting
+### 3.1. Linting and formatting
 
 We use [Ruff](https://docs.astral.sh/ruff/) for linting and
 formatting:
@@ -101,7 +97,7 @@ uv run ruff check src/
 uv run ruff format src/
 ```
 
-### 3.2. Type Checking
+### 3.2. Type checking
 
 We use [mypy](https://mypy.readthedocs.io/) for static type
 checking:
@@ -110,7 +106,7 @@ checking:
 uv run mypy src/
 ```
 
-### 3.3. Style Guidelines
+### 3.3. Style guidelines
 
 - Follow PEP 8
 - Use type hints for all function signatures
@@ -119,7 +115,7 @@ uv run mypy src/
 
 ## 4. Testing
 
-### 4.1. Running Tests
+### 4.1. Running tests
 
 ```bash
 # Run all tests
@@ -132,7 +128,7 @@ uv run pytest --cov=jupyter_databricks_kernel
 uv run pytest tests/test_config.py -v
 ```
 
-### 4.2. Writing Tests
+### 4.2. Writing tests
 
 - Place tests in the `tests/` directory
 - Use descriptive test names:
@@ -140,7 +136,7 @@ uv run pytest tests/test_config.py -v
 - Mock external dependencies (Databricks API calls)
 - Test both success and error cases
 
-## 5. Local Kernel Installation for Debugging
+## 5. Local kernel installation for debugging
 
 During development, you may want to test the kernel locally:
 
@@ -158,12 +154,12 @@ To uninstall:
 uv run jupyter kernelspec uninstall databricks
 ```
 
-## 6. Using Development Version in Another Project
+## 6. Using development version in another project
 
 When developing features, you may want to test the kernel in a
 separate project.
 
-### 6.1. With uv (Recommended)
+### 6.1. With uv (recommended)
 
 Add the following to your project's `pyproject.toml`:
 
@@ -199,7 +195,7 @@ load the new code.
 uv add --dev --editable /path/to/jupyter-databricks-kernel
 ```
 
-### 6.3. Verifying the Version
+### 6.3. Verifying the version
 
 Check that the correct version is installed:
 
@@ -211,30 +207,32 @@ uv run python -c "import jupyter_databricks_kernel; \
 Development versions will show a version like
 `1.1.3.dev3+gbe2d703f8.d20251212`.
 
-## 7. Pull Request Guidelines
+## 7. Pull request guidelines
 
-### 7.1. Before Submitting
+### 7.1. Before submitting
 
 - Run `uv run pytest` and ensure all tests pass
 - Run `uv run ruff check src/` and fix any issues
 - Update documentation if needed
 - Add tests for new functionality
 
-### 7.2. PR Title and Description
+### 7.2. PR title and description
 
 - Use a clear, descriptive title
 - Explain what the PR does and why
 - Reference related issues (e.g., "Fixes #123")
 
-### 7.3. Review Process
+### 7.3. Review process
 
-- PRs require at least one approval before merging
+- Wait for CI to pass and resolve review conversations before merging
 - Address reviewer feedback promptly
 - Keep PRs focused on a single concern
 
-## 8. Issue Reporting
+For publication, follow [Releasing](RELEASING.md).
 
-### 8.1. Bug Reports
+## 8. Issue reporting
+
+### 8.1. Bug reports
 
 When reporting bugs, please include:
 
@@ -244,7 +242,7 @@ When reporting bugs, please include:
 - Expected vs actual behavior
 - Error messages and stack traces
 
-### 8.2. Feature Requests
+### 8.2. Feature requests
 
 When requesting features, please include:
 
