@@ -76,26 +76,6 @@ jupyter execute development.ipynb \
 test -f "$output.ipynb" || exit 1
 ```
 
-<!-- rumdl-disable-next-line MD033 -->
-<a name="migrate-existing-files-to-jupyter"></a>
-
-### 3.1. Migrate existing files to Jupyter
-
-- Use `jupyter execute` directly on a local `.ipynb`. Give each run a new
-  output filename outside the synced project.
-- For a plain `.py`, use a notebook cell to import the module and call its
-  entry point with explicit inputs. If you need the script's `__main__`
-  block, use `runpy.run_path("script.py", run_name="__main__")` in a cell
-  and adapt any command-line arguments or working-directory assumptions.
-- For a Databricks `.db.py`, convert the source to `.ipynb` and review the
-  resulting cell boundaries, magics and Databricks-only APIs before running
-  it. The Jobs notebook above uses widgets. The local development notebook
-  passes parameters and the kernel's Spark session directly.
-- To export a saved notebook as Markdown, install `nbconvert` and use
-  `jupyter nbconvert --to markdown` on the executed file. Use the
-  `jupyter execute` exit status and notebook outputs to check the run.
-  This workflow has its own filenames, output format and failure behavior.
-
 ## 4. Running as a Databricks Job
 
 Configure the notebook task to point at `launcher` with base parameters.

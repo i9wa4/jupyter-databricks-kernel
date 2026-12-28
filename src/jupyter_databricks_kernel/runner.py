@@ -339,7 +339,4 @@ def write_output(
 
 
 if __name__ == "__main__":
-    raise SystemExit(
-        "The Databricks runner CLI has been removed. "
-        "Run a notebook with jupyter execute."
-    )
+    raise SystemExit("This module supports Python imports only.")

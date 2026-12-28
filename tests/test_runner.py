@@ -472,7 +472,7 @@ def test_runner_console_scripts_are_absent() -> None:
     )
 
 
-def test_retired_runner_module_fails_with_migration_notice(tmp_path: Path) -> None:
+def test_runner_module_rejects_execution(tmp_path: Path) -> None:
     source = tmp_path / "script.py"
     source.write_text("from pathlib import Path\nPath('ran').touch()\n")
     original = source.read_bytes()
@@ -487,7 +487,7 @@ def test_retired_runner_module_fails_with_migration_notice(tmp_path: Path) -> No
     )
 
     assert result.returncode == 1
-    assert "jupyter execute" in result.stderr
+    assert result.stderr == "This module supports Python imports only.\n"
     assert not result.stdout
     assert source.read_bytes() == original
     assert list(tmp_path.iterdir()) == [source]
