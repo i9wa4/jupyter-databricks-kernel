@@ -250,6 +250,7 @@ class DatabricksKernel(Kernel):
             return True, sync_elapsed, stats.total_files
 
         except SetupError as e:
+            self._sync_recovery_pending = True
             self.send_response(
                 self.iopub_socket,
                 "stream",
@@ -260,13 +261,14 @@ class DatabricksKernel(Kernel):
             )
             return False, 0.0, 0
         except Exception as e:
+            self._sync_recovery_pending = True
             logger.warning("File sync failed: %s", e)
             self.send_response(
                 self.iopub_socket,
                 "stream",
                 {"name": "stderr", "text": f"✗ Sync failed: {e}\n"},
             )
-            return not self._sync_recovery_pending, 0.0, 0
+            return False, 0.0, 0
         finally:
             if self._sync_recovery_pending:
                 # Upload can succeed before setup fails. Keep the next sync required.
