@@ -155,7 +155,7 @@ class Snapshot:
             except ValueError as exc:
                 raise PoCError("Selected path escapes the source root") from exc
             name = relative.as_posix()
-            local_parts = path.relative_to(selector._get_source_path()).parts
+            local_parts = path.relative_to(source).parts
             if (
                 path.is_symlink()
                 or any(
