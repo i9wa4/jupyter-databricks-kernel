@@ -8,8 +8,7 @@ DBFS or S3 without creating, replacing, or dropping the source table.
 
 ```text
 table-exporter/
-├── .ruff.toml           # Ruff configuration
-├── pyproject.toml       # Project metadata and tool config
+├── pyproject.toml       # Comment-only project root marker
 ├── launcher.ipynb       # Skinny wrapper (3 cells only)
 ├── main.py              # Entry point
 ├── common/
@@ -34,16 +33,23 @@ table-exporter/
 
 ## 3. Development
 
-```bash
-# Interactive: launch Jupyter with Databricks kernel.
-# Fill widget values in the UI.
-jupyter lab launcher.ipynb
+Use a Classic cluster and configure authentication and the cluster ID
+before running this example. From the repository root, copy the example
+to an empty directory and install the published kernel in a sibling
+environment.
 
-# CLI: run without starting Jupyter.
-# Files sync automatically; output is written to .cache/outputs/.
-uv run databricks-run launcher.ipynb
+```bash
+scratch=$(mktemp -d)
+mkdir "$scratch/table-exporter"
+git archive HEAD examples/table-exporter |
+  tar -x --strip-components=2 -C "$scratch/table-exporter"
+uv venv "$scratch/runner"
+uv pip install --python "$scratch/runner/bin/python" jupyter-databricks-kernel
+cd "$scratch/table-exporter"
+"$scratch/runner/bin/databricks-run" launcher.ipynb
 ```
 
+Files sync automatically. Review the local result in `.cache/outputs/`.
 `run-ipynb` remains available as a compatibility alias.
 
 ## 4. Running as a Databricks Job

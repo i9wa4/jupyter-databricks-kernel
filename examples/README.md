@@ -17,10 +17,12 @@ See: [table-exporter/README.md](./table-exporter/README.md)
 
 ## 2. Usage
 
-1. Copy the sample:
+1. Export the tracked sample into a new directory.
 
    ```bash
-   cp -r examples/table-exporter my-project
+   mkdir my-project
+   git archive HEAD examples/table-exporter |
+     tar -x --strip-components=2 -C my-project
    cd my-project
    ```
 
@@ -31,13 +33,18 @@ See: [table-exporter/README.md](./table-exporter/README.md)
    export OUTPUT_PATH='dbfs:/tmp/table-exporter/output'
    ```
 
-3. Run:
+3. Install the published kernel in an environment outside the copy, then
+   run the Classic CLI from `my-project`.
 
    ```bash
-   jupyter lab launcher.ipynb        # interactive (with widget UI)
-   uv run databricks-run launcher.ipynb   # CLI (no kernel startup needed)
+   runner=$(mktemp -d)
+   uv venv "$runner/venv"
+   uv pip install --python "$runner/venv/bin/python" jupyter-databricks-kernel
+   "$runner/venv/bin/databricks-run" launcher.ipynb
    ```
 
+   For interactive use, register the Classic kernel from that environment
+   and open `launcher.ipynb` in your Jupyter frontend.
    `run-ipynb` remains available as a compatibility alias.
 
 ## 3. serverless-ssh-file-sync

@@ -56,10 +56,11 @@ Review major, minor and patch updates together in the root uv group. Security
 updates use a separate group. Review each PR before merging or scheduling
 auto-merge.
 
-This applies to both the root package and `examples/table-exporter` (a
-separately-locked demo project): each carries its own
-`[tool.uv] exclude-newer = "3 days"` and a dedicated `uv-lock-check`
-pre-commit hook enforcing its lock freshness.
+Example dependencies use the root `examples` group and share the root
+lock and freshness policy. Run `uv sync --locked --group examples` from
+the repository root to install the example tools. Comment-only
+`pyproject.toml` files mark the project roots in `examples/local-first`
+and `examples/table-exporter`.
 
 If `uv add`/`uv lock` unexpectedly refuses a package you need, it is
 almost always because the version was published within the last 3 days —
