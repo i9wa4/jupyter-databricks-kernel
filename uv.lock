@@ -1288,6 +1288,9 @@ dev = [
     { name = "ruff" },
     { name = "ty" },
 ]
+examples = [
+    { name = "nbclient" },
+]
 
 [package.metadata]
 requires-dist = [
@@ -1307,6 +1310,7 @@ dev = [
     { name = "ruff", specifier = ">=0.14.0" },
     { name = "ty", specifier = ">=0.0.32" },
 ]
+examples = [{ name = "nbclient", specifier = ">=0.10.4" }]
 
 [[package]]
 name = "jupyter-events"

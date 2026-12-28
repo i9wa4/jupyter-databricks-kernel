@@ -141,20 +141,6 @@
                 pass_filenames = false;
               };
 
-              uv-lock-check-table-exporter = {
-                enable = true;
-                entry = "${pkgs.uv}/bin/uv lock --check --no-managed-python --python ${projectPython}/bin/python3 --project examples/table-exporter";
-                files = "^examples/table-exporter/(pyproject\\.toml|uv\\.lock)$";
-                pass_filenames = false;
-              };
-
-              uv-sync-frozen-check-table-exporter = {
-                enable = true;
-                entry = "${pkgs.bash}/bin/bash -c 'test -n \"$NIX_BUILD_TOP\" || ${pkgs.uv}/bin/uv sync --frozen --no-managed-python --python ${projectPython}/bin/python3 --project examples/table-exporter'";
-                files = "^examples/table-exporter/(pyproject\\.toml|uv\\.lock)$";
-                pass_filenames = false;
-              };
-
               # === Secrets detection ===
               gitleaks = {
                 enable = true;

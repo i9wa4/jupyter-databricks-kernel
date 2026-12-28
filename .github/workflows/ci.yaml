@@ -38,6 +38,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      - name: Check example dependency files
+        run: |
+          for marker in examples/local-first/pyproject.toml examples/table-exporter/pyproject.toml; do
+            git ls-files --error-unmatch -- "$marker" >/dev/null
+            printf '# Marks this folder as the project root for jupyter-databricks-kernel.\n' | cmp - "$marker"
+          done
+          files=$(git ls-files -- ':(glob)examples/**/pyproject.toml' \
+            ':(glob)examples/**/uv.lock' ':(exclude)examples/local-first/pyproject.toml' \
+            ':(exclude)examples/table-exporter/pyproject.toml')
+          if [[ -n "$files" ]]; then
+            printf 'Declare example dependencies at the root. Unexpected files:\n%s\n' "$files"
+            exit 1
+          fi
+
       - name: Install Nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
         with:
