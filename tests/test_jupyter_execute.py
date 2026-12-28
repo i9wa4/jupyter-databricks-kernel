@@ -8,6 +8,7 @@ import sys
 from pathlib import Path
 
 import nbformat
+import pytest
 
 from tests.test_serverless_ssh_kernel import Project
 from tests.test_serverless_ssh_kernel import project as project
@@ -127,3 +128,65 @@ def test_serverless_jupyter_execute_output_and_failures(
     assert sent == ["sync"]
     # nbclient logs the protocol error at DEBUG when the traceback is empty.
     assert "Serverless SSH sync readback failed before cell dispatch" in run.stderr
+
+
+@pytest.mark.parametrize("debug", [False, True], ids=["default", "debug"])
+def test_serverless_jupyter_execute_disconnect_after_dispatch(
+    project: Project, tmp_path: Path, debug: bool
+) -> None:
+    source = project.root / "disconnect.ipynb"
+    nbformat.write(
+        nbformat.v4.new_notebook(
+            cells=[
+                nbformat.v4.new_code_cell("import os\nos._exit(0)"),
+                nbformat.v4.new_code_cell(
+                    'raise AssertionError("must not execute after disconnect")'
+                ),
+            ]
+        ),
+        source,
+    )
+    input_bytes = source.read_bytes()
+    output = tmp_path / "disconnect-output.ipynb"
+    fake_cli = project.audit.parent / "databricks"
+    databricks = shutil.which("databricks", path=project.env["PATH"])
+    assert databricks is not None
+    assert Path(databricks).resolve() == fake_cli.resolve(strict=True)
+
+    # The cached executable and synthetic test arguments are fixed here.
+    run = subprocess.run(  # noqa: S603
+        [
+            str(Path(sys.executable).parent / "jupyter"),
+            "execute",
+            source.name,
+            "--kernel_name=databricks-serverless-ssh",
+            f"--output=../{output.stem}",
+            "--timeout=30",
+            "--startup_timeout=30",
+            *(["--NbClientApp.log_level=DEBUG"] if debug else []),
+        ],
+        cwd=project.root,
+        env=project.env,
+        check=False,
+        capture_output=True,
+        text=True,
+        timeout=90,
+    )
+
+    assert run.returncode == 1, run.stderr
+    assert source.read_bytes() == input_bytes
+    assert not output.exists()
+    events = project.events()
+    assert len([event for event in events if "cli" in event]) == 1
+    assert [event["sent"] for event in events if "sent" in event] == [
+        "sync",
+        "execute",
+    ]
+    assert "CellExecutionError" in run.stderr
+    # nbclient omits the structured protocol error from its default traceback.
+    if debug:
+        assert "UnknownExecution" in run.stderr
+        assert "UNKNOWN after dispatch" in run.stderr
+    else:
+        assert "UnknownExecution" not in run.stderr
+        assert "UNKNOWN after dispatch" not in run.stderr
