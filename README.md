@@ -37,8 +37,9 @@ flowchart LR
 ## 1. Quick start
 
 Use Python 3.11 or later and install the kernel in a local Python environment.
-For Jupyter execution from a terminal, use a Jupyter environment with
-[nbclient](https://nbclient.readthedocs.io/en/latest/).
+In the environment that launches Jupyter, use `jupyter-core` for the `jupyter`
+command, [nbclient](https://nbclient.readthedocs.io/en/latest/) for
+`jupyter execute`, and JupyterLab or Jupyter Notebook for interactive use.
 
 ```bash
 python -m pip install jupyter-databricks-kernel
