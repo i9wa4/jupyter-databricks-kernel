@@ -31,6 +31,9 @@ flowchart LR
 <!-- rumdl-disable-next-line MD033 -->
 <a name="3-quick-start"></a>
 
+<!-- rumdl-disable-next-line MD033 -->
+<a name="quick-start"></a>
+
 ## 1. Quick start
 
 Follow the [workflow guide](docs/choose-a-workflow.md) to install the package,
