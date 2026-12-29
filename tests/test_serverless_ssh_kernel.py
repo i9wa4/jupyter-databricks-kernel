@@ -1738,6 +1738,51 @@ def test_missing_ssh_executable_releases_projection(
     assert not projection.exists()
 
 
+def test_debug_logs_distinguish_worker_readiness_and_cell_phases(
+    project: Project, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    transport = _transport(project, monkeypatch)
+    caplog.set_level("DEBUG", logger=serverless_ssh.__name__)
+
+    async def run() -> None:
+        try:
+            assert (await asyncio.wait_for(transport.execute("6 * 7"), 6))[
+                "value"
+            ] == "42"
+            assert (await asyncio.wait_for(transport.execute("7 * 7"), 6))[
+                "value"
+            ] == "49"
+        finally:
+            await asyncio.wait_for(transport.close(), 8)
+
+    asyncio.run(run())
+
+    assert [event["sent"] for event in project.events() if "sent" in event] == [
+        "sync",
+        "execute",
+        "sync",
+        "execute",
+    ]
+    assert len([event for event in project.events() if "worker" in event]) == 1
+    steady_state = [
+        "Serverless SSH file synchronization started",
+        "Serverless SSH file synchronization completed",
+        "Serverless SSH cell request started",
+        "Serverless SSH cell reply received",
+    ]
+    assert [
+        record.getMessage()
+        for record in caplog.records
+        if record.name == serverless_ssh.__name__
+    ] == [
+        "Serverless SSH startup started",
+        "Serverless SSH subprocess started",
+        "Serverless SSH worker ready",
+        *steady_state,
+        *steady_state,
+    ]
+
+
 def test_normal_close_confirms_exit_and_releases_projection(
     project: Project, monkeypatch: pytest.MonkeyPatch
 ) -> None:
