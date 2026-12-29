@@ -11,6 +11,7 @@ from pathlib import Path
 from shlex import quote
 from typing import Any, TypedDict
 
+from . import _WORKFLOW_GUIDE_URL
 from .serverless_poc import PoCError
 from .serverless_profile import confirm_binding
 from .serverless_ssh import BACKEND_ENV, SERVERLESS_SSH
@@ -81,7 +82,11 @@ def install_kernel(
 
 def main() -> None:
     """CLI entry point for kernel installation."""
-    parser = argparse.ArgumentParser(description="Install the Databricks kernel")
+    parser = argparse.ArgumentParser(
+        description="Install the Databricks kernel",
+        epilog=f"Choose a notebook workflow: {_WORKFLOW_GUIDE_URL}",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+    )
     parser.add_argument(
         "--user",
         action="store_true",
