@@ -1076,6 +1076,112 @@ def test_disconnect_after_dispatch_is_unknown_and_not_replayed(
     ]
 
 
+def test_restart_after_hard_disconnect_does_not_replay(project: Project) -> None:
+    side_effect = project.audit.with_name("executed-once.txt")
+    manager = KernelManager(kernel_name="databricks-serverless-ssh")
+    manager.start_kernel(cwd=str(project.root), env=project.env)
+    client = manager.client()
+    client.start_channels()
+
+    def run(code: str) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        request = client.execute(code)
+        reply = _shell_reply(client, request, "execute_reply", time.monotonic() + 15)
+        return reply["content"], _cell_iopub(client, request)
+
+    try:
+        client.wait_for_ready(timeout=30)
+        reply, messages = run(
+            "import os\n"
+            "from pathlib import Path\n"
+            "old_state = 98\n"
+            "old_worker = spark.probe()\n"
+            "assert old_worker == (os.getpid(), 15)\n"
+            "old_worker[0]"
+        )
+        assert reply["status"] == "ok"
+        (original_worker,) = [
+            event["worker"] for event in project.events() if "worker" in event
+        ]
+        assert [
+            message["content"]["data"]["text/plain"]
+            for message in messages
+            if message["msg_type"] == "execute_result"
+        ] == [str(original_worker)]
+
+        reply, messages = run(
+            "assert old_state == 98 and spark.probe() == old_worker\n"
+            f"with Path({str(side_effect)!r}).open('a') as log:\n"
+            "    log.write('executed\\n')\n"
+            "os._exit(0)"
+        )
+        assert reply["ename"] == "UnknownExecution"
+        assert "UNKNOWN after dispatch" in reply["evalue"]
+        assert messages[-2]["msg_type"] == "error"
+        assert messages[-2]["content"]["ename"] == "UnknownExecution"
+        assert messages[-1]["content"]["execution_state"] == "idle"
+        assert side_effect.read_text() == "executed\n"
+
+        before_restart = project.events()
+        reply, _ = run("raise AssertionError('must not dispatch')")
+        assert reply["ename"] == "UnknownExecution"
+        assert "Previous cell outcome is UNKNOWN" in reply["evalue"]
+        assert [event["sent"] for event in project.events() if "sent" in event] == [
+            event["sent"] for event in before_restart if "sent" in event
+        ]
+
+        manager.restart_kernel(now=False)
+        client.wait_for_ready(timeout=30)
+        reply, messages = run(
+            "import os\n"
+            "assert 'old_state' not in globals() and 'old_worker' not in globals()\n"
+            "assert spark.probe() == (os.getpid(), 15)\n"
+            "os.getpid()"
+        )
+        assert reply["status"] == "ok"
+        first, second = [
+            event["worker"] for event in project.events() if "worker" in event
+        ]
+        assert first == original_worker and first != second
+        assert [
+            message["content"]["data"]["text/plain"]
+            for message in messages
+            if message["msg_type"] == "execute_result"
+        ] == [str(second)]
+    finally:
+        manager.shutdown_kernel(now=False)
+        client.stop_channels()
+
+    deadline = time.monotonic() + 10
+    while True:
+        stopped = next(
+            (
+                event
+                for event in project.events()
+                if event.get("spark_stopped") == second
+            ),
+            None,
+        )
+        if stopped is not None and not Path(stopped["workdir"]).exists():
+            break
+        if time.monotonic() >= deadline:
+            raise AssertionError(
+                "Restarted worker did not stop Spark and remove its project"
+            )
+        time.sleep(0.02)
+
+    events = project.events()
+    assert side_effect.read_text() == "executed\n"
+    assert sum("cli" in event for event in events) == 2
+    assert [event["sent"] for event in events if "sent" in event] == [
+        "sync",
+        "execute",
+        "sync",
+        "execute",
+        "sync",
+        "execute",
+    ]
+
+
 def test_message_interrupt_restart_and_shutdown(project: Project) -> None:
     manager = KernelManager(kernel_name="databricks-serverless-ssh")
     manager.start_kernel(cwd=str(project.root), env=project.env)
