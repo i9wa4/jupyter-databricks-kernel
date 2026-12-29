@@ -1,93 +1,110 @@
+---
+type: guide
+description: Install a Databricks kernel, run a local notebook, and inspect the result with standard Jupyter.
+---
+
 # Choose a notebook workflow for Databricks
 
-Use the Serverless SSH kernel when you want to edit a local notebook and Python
-modules, run Python and Spark on Databricks, and keep the executed notebook
-locally. Your editor and agent work from the local project. The kernel
-synchronizes project files and executes cells on remote compute.
+Edit your notebook and modules locally. The kernel synchronizes selected
+project files, sends cells to remote Python and Spark, and returns results to
+Jupyter. Use the same notebook from an editor or a terminal.
 
 ## 1. Set up the kernel
 
-For Serverless SSH, use Databricks CLI v1.30.0, an existing workspace OAuth
-profile, and a workspace that allows Serverless SSH port forwarding. Install the
-kernel in the environment you use for local Jupyter, then register the
-Serverless SSH kernelspec for the named profile. Confirm the workspace and user
-when prompted.
-[Serverless SSH setup](../examples/README.md#set-up-serverless-ssh-once) ·
+Use Python 3.11 or later. Install the package in the environment that will
+run the kernel. Install NBClient in the environment that launches
+`jupyter execute`. Use JupyterLab or Jupyter Notebook for interactive work.
+
+```bash
+python -m pip install jupyter-databricks-kernel
+```
+
+In an existing uv project, use `uv add jupyter-databricks-kernel` and run the
+Python commands with `uv run`. In a separate launcher environment, install
+`jupyter-core` for the `jupyter` command and `nbclient` for `jupyter execute`.
+
+### 1.1. Serverless SSH
+
+You need the Databricks CLI on `PATH` (v1.30.0 is the documented baseline),
+a named direct workspace OAuth profile, and a workspace that allows Serverless
+SSH port forwarding. Confirm the workspace and user when setup prompts you.
+
+```bash
+databricks auth login --host https://your-workspace-url --profile NAME
+python -m jupyter_databricks_kernel.install --serverless-ssh --profile NAME
+```
+
+Select **Databricks Serverless SSH** or use the kernelspec
+`databricks-serverless-ssh`. The first cell may start billable compute.
+[Profile requirements and recovery](#7-serverless-ssh-profile-and-recovery) ·
 [Databricks SSH requirements](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel)
 
-The first cell can start an internal bootstrap job and incur compute charges.
-You can run this workflow without defining or deploying your own job. Shutting
-down the kernel closes its SSH connection. The Databricks CLI handles remote
-idle termination. The kernel requests a one-hour server lifetime and a
-30-second shutdown delay after the last client disconnects. Compute can keep
-incurring charges while the tunnel runs. The CLI may retain workspace files
-and key metadata for the connection.
-[Databricks SSH costs and lifetime](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel#costs-and-maximum-lifetime)
+### 1.2. Classic
 
-Choose the Classic `databricks` kernelspec if you use an authorized Classic
-all-purpose cluster or Serverless SSH is unavailable in your workspace. Classic
-uses Command Execution and its own file synchronization path.
-[Classic setup](../README.md#classic)
+Use an authorized Classic all-purpose cluster. Sign in and select the cluster
+before launching Jupyter in the same environment.
+
+```bash
+databricks auth login --profile NAME --configure-cluster
+export DATABRICKS_CONFIG_PROFILE=NAME
+python -m jupyter_databricks_kernel.install
+```
+
+Select **Databricks** or use the kernelspec `databricks`. The installer
+without flags registers Classic. [Classic routing](#5-classic-routing)
+
+### 1.3. Find your kernel
+
+Run `jupyter kernelspec list` from the launcher environment or check the
+kernel picker in your editor. The kernelspec records the interpreter that ran
+the installer. For a custom prefix outside the launcher's search path, add
+`PATH/share/jupyter` to its `JUPYTER_PATH` and keep the existing entries.
+Use `jupyter --paths` and `python -m jupyter_databricks_kernel.install --help`
+to verify the paths and installation options.
 
 ## 2. Edit, run and inspect
 
-1. Open a local project directory approved for transfer. Treat every file in
-   that directory as eligible for upload. Keep credentials and local-only data
-   outside it. Use the notebook and nested module from the
-   [local-first example](../examples/README.md#local-first).
-   Edit the local files. Serverless SSH checks the remote snapshot before each
-   cell and preserves the relative paths of synchronized files.
-2. Run the notebook with standard `jupyter execute` and explicitly select
-   `databricks-serverless-ssh`. Send the executed notebook to a fresh sibling
-   output directory outside the project being synchronized. The example gives
-   the exact command and timeout options.
-3. Inspect the exit status, errors and saved cells. For a known Python error,
-   fix the source and use a new output destination when you run again. If a cell
-   was interrupted after possible dispatch, check whether it took effect before
-   choosing a manual retry. Restarting the kernel gives you a fresh worker. It
-   does not replay the cell.
-   [Serverless SSH recovery](#7-serverless-ssh-profile-and-recovery) ·
-   [Workflow acceptance criteria](https://github.com/i9wa4/jupyter-databricks-kernel/issues/581)
+Open a project approved for file transfer. Keep credentials and local-only
+data outside it. The [local-first example](../examples/README.md#local-first)
+provides a notebook and a nested module you can copy and edit. The nearest
+`pyproject.toml` determines the sync root. Keep output outside that root.
+[File sync configuration](#6-file-sync-configuration)
 
-For interactive work, open the same source notebook in your Jupyter client and
-select the same kernelspec. Keep the kernel active to retain Python state
-between cells. A separate CLI invocation starts a fresh kernel. In an active
-Python session, importing a module again can reuse the cached module. Update
-imported names explicitly when you reload a module.
+Run the notebook with an explicit kernelspec and a fresh output path. From
+the example's project directory:
+
+```bash
+mkdir -p ../outputs || exit 1
+output=../outputs/executed
+if [ -e "${output}.ipynb" ] || [ -L "${output}.ipynb" ]; then
+  printf '%s\n' "Choose a fresh output name." >&2
+  exit 1
+fi
+jupyter execute analysis.ipynb \
+  --kernel_name=databricks-serverless-ssh \
+  --timeout=600 --startup_timeout=60 \
+  --output="$output" || exit 1
+test -f "${output}.ipynb" || exit 1
+```
+
+For Classic, choose `--kernel_name=databricks`. Check `jupyter execute --help`
+for timeout options. The standard run stops on the first cell error by default.
+Check the exit status before opening the saved notebook. When retrying after
+a known error, fix the source and choose a fresh output path. If dispatch may
+have happened, check the cell's effects before manually retrying.
+[Serverless SSH recovery](#7-serverless-ssh-profile-and-recovery)
+
+For interactive work, open the same source notebook in a Jupyter client and
+select the same kernel. Keep the kernel active to retain state across cells.
+After editing an already imported module, reload it and refresh any names
+imported from it. Each separate CLI invocation starts a fresh kernel.
 
 ## 3. Execution evidence
 
-With the published kernel v1.6.0 and Databricks CLI v1.30.0, standard
-`jupyter execute` ran both cells of the notebook. The kernel synchronized and
-imported a nested Python module, retained its value of 42 in the second cell,
-and ran a Spark aggregate with five rows and a sum of 15.
-
-A separately approved second run used a fresh kernel and a fresh project copy
-with the same notebook bytes, versions and profile. The module value was the
-only source change, from 42 to 43. The new kernel imported and retained 43 and
-returned the same Spark result. Both runs exited 0 and saved separate sibling
-notebooks beside their respective projects, using different output names. The
-notebook bytes matched across runs, and the notebook and module bytes matched
-before and after each run in its own copy.
-[Workflow acceptance criteria](https://github.com/i9wa4/jupyter-databricks-kernel/issues/581)
-·
-[Guide evidence scope](https://github.com/i9wa4/jupyter-databricks-kernel/issues/583)
-
-The v1.6.0 Serverless SSH kernel can return bounded pandas previews as HTML
-alongside plain text. The real runs above measured saved text output.
-[Pandas previews in v1.6.0](https://github.com/i9wa4/jupyter-databricks-kernel/pull/575)
-
-Further checks include editing and rerunning in one project directory,
-same-kernel reload, interactive Jupyter clients and editor rendering, saved rich
-output on real compute, the full Classic workflow, and a fresh end-to-end
-install. The runs also leave open binary transfers and cache
-behavior, kernel-side sync-root and output-path resolution, broader path
-isolation, live failures and recovery after unknown outcomes, CLI-retained
-assets, remote server shutdown, Jobs identity, count and terminal state,
-provider cleanup and charges.
-[Module reload verification](https://github.com/i9wa4/jupyter-databricks-kernel/issues/570)
-·
-[Tunnel lifecycle](https://github.com/i9wa4/jupyter-databricks-kernel/issues/565)
+[Verification history](verification-history.md) records the exact versions,
+backends, and results for workspace runs and local synthetic checks. The
+published v1.7.2 package ran complete notebooks on both Serverless SSH and
+Classic. The v1.8.0 migration check used local synthetic SSH and Spark.
 
 ## 4. Compare the alternatives
 
@@ -95,7 +112,6 @@ provider cleanup and charges.
 | -------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Databricks Connect               | Debug Python locally and send supported Spark operations and user-defined functions to Databricks. Set up the client and compatible remote compute. [Databricks Connect](https://docs.databricks.com/aws/en/dev-tools/databricks-connect/)                                          |
 | Declarative Automation Bundles   | Define repeatable deployments and jobs. `bundle sync` can also copy local changes before you commit them. [Bundles](https://docs.databricks.com/aws/en/dev-tools/bundles/) · [Bundle sync](https://docs.databricks.com/aws/en/dev-tools/cli/bundle-commands#databricks-bundle-sync) |
-| Jobs Submit                      | Submit a one-time remote run with explicit task definitions and inputs. Inspect results through Jobs tooling. [Jobs Submit](https://docs.databricks.com/aws/en/dev-tools/cli/reference/jobs-commands#databricks-jobs-submit)                                                        |
 | Databricks extension for VS Code | Work in the extension's workflow for workspace synchronization, job execution and Databricks Connect debugging. [Databricks extension](https://docs.databricks.com/aws/en/dev-tools/vscode-ext/) · [Run code](https://docs.databricks.com/aws/en/dev-tools/vscode-ext/run)          |
 | Native Databricks SSH            | Use an IDE or terminal with a remote workspace directory and Python environment. [Databricks SSH](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel)                                                                                                                          |
 | Databricks Labs JupyterLab       | Consult the archived repository for its SSH cluster workflow and project setup. Current compute support and comparable project synchronization remain unverified. [Archived integration](https://github.com/databrickslabs/jupyterlab-integration)                                  |
@@ -122,8 +138,7 @@ The package reads its own JSON filename and excludes `.databricks/` from
 sync. A companion MCP server can call `DatabricksExecutor` on Classic and
 owns its own transport, authentication, session storage, and output files.
 
-Run local notebooks with `jupyter execute` or open them in your Jupyter editor.
-Follow the [local-first notebook example](../examples/README.md#local-first).
+Select the Classic kernel and [run the notebook](#2-edit-run-and-inspect).
 [Papermill](https://papermill.readthedocs.io/) can pass parameters to a notebook
 through the Classic Jupyter kernel.
 
@@ -196,11 +211,7 @@ fields in the source profile. If the source has an account or workspace
 routing ID, it requires a canonical AWS workspace hostname before dropping
 those fields. This condition is specific to profiles with routing IDs.
 
-The v1.7.1 Serverless run verified an imported nested module, a retained value
-in the same worker, and a Spark result saved by standard `jupyter execute`.
-The retained receipts did not establish which cloud hosted that run. The
-upstream docs and local profile checks do not establish live Azure or Google
-Cloud compatibility for this kernel.
+[Verification history](verification-history.md) describes the workspace runs.
 
 Sign in from a terminal and rerun setup if the bound profile is missing,
 changed, or expired. For an error before dispatch, check workspace port

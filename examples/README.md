@@ -17,20 +17,10 @@ that Spark is available.
 
 ### 2.1. Run the notebook
 
-1. Use Databricks CLI v1.30.0 and an existing named workspace OAuth
-   user-to-machine (U2M) profile for a workspace that supports Serverless SSH.
-   See [Serverless SSH kernel setup](../README.md#13-serverless-ssh-kernel).
+1. Follow the [SSH setup](../docs/choose-a-workflow.md#11-serverless-ssh)
+   and confirm `databricks-serverless-ssh` is available.
 
-2. In your local Jupyter Python environment, install the published kernel and
-   confirm the workspace and user in the terminal. Replace `NAME` with your
-   CLI profile name.
-
-   ```bash
-   python -m pip install 'jupyter-databricks-kernel==1.5.0'
-   python -m jupyter_databricks_kernel.install --serverless-ssh --profile NAME
-   ```
-
-3. From the checkout root, copy the notebook and its `src/` tree into a fresh
+2. From the checkout root, copy the notebook and its `src/` tree into a fresh
    directory outside the checkout. Use a location with no ancestor
    `pyproject.toml` so the kernel uses the copied folder as the project root.
    The kernel looks for that file in parent directories.
@@ -42,7 +32,7 @@ that Spark is available.
    printf '%s\n' "$sample_dir"
    ```
 
-4. With the Jupyter extension installed in VS Code, use **File > Open Folder**
+3. With the Jupyter extension installed in VS Code, use **File > Open Folder**
    to open the printed directory. Open `file-sync.ipynb`, select
    **Databricks Serverless SSH** in the kernel picker, and run the two cells
    in order. The first cell can
@@ -87,25 +77,9 @@ See [Choose a notebook workflow for Databricks](../docs/choose-a-workflow.md).
 
 ### 3.1. Set up Serverless SSH once
 
-Install Databricks CLI v1.30.0 and sign in with a workspace OAuth profile in a
-workspace that allows port forwarding to serverless compute. Then install the
-package in the same Python environment that runs Jupyter, and install the
-kernel from that environment. Confirm the workspace and user it shows before
-you answer `y`:
-
-```bash
-databricks auth login --host https://your-workspace-url --profile NAME
-python -m pip install jupyter-databricks-kernel
-python -m jupyter_databricks_kernel.install --serverless-ssh --profile NAME
-jupyter kernelspec list
-```
-
-`jupyter kernelspec list` should show `databricks-serverless-ssh`. If
-`databricks-serverless-ssh` is missing, check that the installer completed
-successfully and that `jupyter` and `jupyter execute` can see the installation
-directory. Run `jupyter --paths` to check where Jupyter looks for data files.
-See [Serverless SSH kernel](../README.md#13-serverless-ssh-kernel) for costs,
-cleanup and limits. The first cell can start billable compute.
+Follow the [Serverless setup](../docs/choose-a-workflow.md#11-serverless-ssh)
+and [kernel discovery](../docs/choose-a-workflow.md#13-find-your-kernel). Use
+`databricks-serverless-ssh` for the commands below.
 
 ### 3.2. Run the notebook from the standard Jupyter CLI
 
@@ -289,26 +263,9 @@ Do not write results inside the project.
 
 ### 3.7. When to choose something else
 
-- **Classic cluster:** you need an existing all-purpose cluster or your
-  workspace does not offer Serverless SSH. Install the default kernel
-  (`python -m jupyter_databricks_kernel.install`), run
-  `databricks auth login --configure-cluster`, and select the **Databricks**
-  kernel (`--kernel_name=databricks`). The Classic kernel takes the cluster ID
-  from `DATABRICKS_CLUSTER_ID`, then from the active profile in
-  `~/.databrickscfg`, then from `.databricks/jupyter-databricks-kernel.json`;
-  the active profile is `DATABRICKS_CONFIG_PROFILE` or `DEFAULT`. See
-  [Cluster ID](../README.md#51-cluster-id). This example is not tested on
-  Classic; a Serverless error never switches to Classic.
-- **Databricks Connect:** you want to debug general Python locally and run Spark
-  plans and UDFs on Databricks
-  ([docs](https://docs.databricks.com/aws/en/dev-tools/databricks-connect/)).
-- **Declarative Automation Bundles:** you want to define project resources and
-  repeatable deployments; `bundle sync` can copy uncommitted local changes one
-  way to a workspace target
-  ([docs](https://docs.databricks.com/aws/en/dev-tools/bundles/)).
-- **Remote SSH:** you want an IDE or terminal on a remote workspace directory
-  and Python environment
-  ([docs](https://docs.databricks.com/aws/en/dev-tools/ssh-tunnel)).
+See [alternatives](../docs/choose-a-workflow.md#4-compare-the-alternatives)
+and [Classic routing](../docs/choose-a-workflow.md#5-classic-routing).
+This example's workspace evidence is for Serverless SSH.
 
 ### 3.8. What has been checked
 
