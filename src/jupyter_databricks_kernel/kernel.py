@@ -12,8 +12,9 @@ import uuid
 from typing import Any
 
 from ipykernel.kernelbase import Kernel
+from traitlets import default
 
-from . import __version__
+from . import _WORKFLOW_GUIDE_URL, __version__
 from ._deprecation import warn_if_python_311
 from .config import Config
 from .executor import DatabricksExecutor
@@ -39,6 +40,10 @@ class DatabricksKernel(Kernel):
         "file_extension": ".py",
     }
     banner = "Databricks Session Kernel - Execute Python on Databricks clusters"
+
+    @default("help_links")
+    def _default_help_links(self) -> list[dict[str, str]]:
+        return [{"text": "Choose a notebook workflow", "url": _WORKFLOW_GUIDE_URL}]
 
     def __init__(self, **kwargs: Any) -> None:
         """Initialize the Databricks kernel."""

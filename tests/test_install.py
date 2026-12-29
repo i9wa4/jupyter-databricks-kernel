@@ -299,3 +299,46 @@ class TestMain:
             main()
 
         mock_install.assert_called_once_with(user=True)
+
+
+def test_installer_help_links_to_workflow(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["install", "--help"])
+    with pytest.raises(SystemExit) as result:
+        main()
+    assert result.value.code == 0
+    help_text = capsys.readouterr().out
+    url = "https://github.com/i9wa4/jupyter-databricks-kernel/blob/main/docs/choose-a-workflow.md"
+    assert help_text.count(url) == 1
+    for flag in ("--user", "--sys-prefix", "--prefix", "--serverless-ssh", "--profile"):
+        assert flag in help_text
+
+
+def test_kernel_info_defaults_to_workflow_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    from traitlets import List
+
+    from jupyter_databricks_kernel import __version__
+    from jupyter_databricks_kernel.config import Config
+    from jupyter_databricks_kernel.kernel import DatabricksKernel
+
+    monkeypatch.delenv("JUPYTER_DATABRICKS_KERNEL_BACKEND", raising=False)
+    monkeypatch.setattr(Config, "load", lambda **_: Config())
+    kernel = DatabricksKernel()
+    assert kernel.kernel_info["implementation_version"] == __version__
+    assert kernel.kernel_info["help_links"] == [
+        {
+            "text": "Choose a notebook workflow",
+            "url": "https://github.com/i9wa4/jupyter-databricks-kernel/blob/main/docs/choose-a-workflow.md",
+        }
+    ]
+
+    links = [{"text": "Custom help", "url": "https://example.test/help"}]
+    assert DatabricksKernel(help_links=links).kernel_info["help_links"] == links
+    assert DatabricksKernel(help_links=[]).kernel_info["help_links"] == []
+
+    class CustomHelpKernel(DatabricksKernel):
+        help_links = List(default_value=links)
+
+    assert CustomHelpKernel().kernel_info["help_links"] == links
+    assert CustomHelpKernel(help_links=[]).kernel_info["help_links"] == []
