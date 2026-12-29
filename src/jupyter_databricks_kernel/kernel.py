@@ -647,11 +647,16 @@ class DatabricksKernel(Kernel):
                 include_table=not silent,
             )
         except Exception as error:
+            message = str(error)
+            traceback_lines = []
+            if message == "Serverless SSH sync readback failed before cell dispatch":
+                # nbclient renders traceback lines for failed notebook execution.
+                traceback_lines = [message]
             result = {
                 "error": {
                     "ename": type(error).__name__,
-                    "evalue": str(error),
-                    "traceback": [],
+                    "evalue": message,
+                    "traceback": traceback_lines,
                 }
             }
         finally:

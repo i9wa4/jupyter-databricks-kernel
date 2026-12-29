@@ -80,7 +80,6 @@ def test_serverless_jupyter_execute_output_and_failures(
                 f"--output={relative_output}",
                 "--timeout=30",
                 "--startup_timeout=30",
-                *(["--NbClientApp.log_level=DEBUG"] if bad_sync else []),
             ],
             cwd=project.root,
             env=launch_env,
@@ -129,7 +128,7 @@ def test_serverless_jupyter_execute_output_and_failures(
     assert run.returncode == 1
     assert not output.exists()
     assert sent == ["sync"]
-    # nbclient logs the protocol error at DEBUG when the traceback is empty.
+    assert "CellExecutionError" in run.stderr
     assert "Serverless SSH sync readback failed before cell dispatch" in run.stderr
 
 
