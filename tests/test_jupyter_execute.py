@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import inspect
 import json
+import os
 import shutil
 import subprocess
 import sys
+import time
 from pathlib import Path
+from queue import Empty
 
 import nbformat
 import pytest
+from jupyter_client import KernelManager
 
 from tests.test_examples_table_exporter import FakeDataFrame, FakeSpark, FakeWriter
-from tests.test_serverless_ssh_kernel import Project
+from tests.test_serverless_ssh_kernel import Project, _cell_iopub, _shell_reply
 from tests.test_serverless_ssh_kernel import project as project
 
 EXAMPLE = Path(__file__).resolve().parents[1] / "examples/serverless-ssh-file-sync"
@@ -130,6 +134,74 @@ def test_serverless_jupyter_execute_output_and_failures(
     assert sent == ["sync"]
     assert "CellExecutionError" in run.stderr
     assert "Serverless SSH sync readback failed before cell dispatch" in run.stderr
+
+
+def test_serverless_sync_error_survives_failed_progress_clear(
+    project: Project, tmp_path: Path
+) -> None:
+    injection = tmp_path / "injection"
+    injection.mkdir()
+    attempted = injection / "clear-attempted"
+    # Load the fault only in the fixture subprocess environment.
+    (injection / "sitecustomize.py").write_text(
+        """
+import os
+from pathlib import Path
+from jupyter_client.session import Session
+
+send = Session.send
+
+def fail_first_clear(self, stream, msg_or_type, *args, **kwargs):
+    if msg_or_type == "clear_output":
+        marker = Path(os.environ["TEST_CLEAR_ATTEMPT"])
+        if not marker.exists():
+            marker.touch(exist_ok=False)
+            raise RuntimeError("synthetic IOPub clear send failure")
+    return send(self, stream, msg_or_type, *args, **kwargs)
+
+Session.send = fail_first_clear
+"""
+    )
+    launch_env = dict(project.env, TEST_BAD_SYNC="1", TEST_CLEAR_ATTEMPT=str(attempted))
+    pythonpath = [str(injection)]
+    if inherited := launch_env.get("PYTHONPATH"):
+        pythonpath.append(inherited)
+    launch_env["PYTHONPATH"] = os.pathsep.join(pythonpath)
+    databricks = shutil.which("databricks", path=launch_env["PATH"])
+    assert databricks is not None
+    assert Path(databricks).resolve() == project.audit.with_name("databricks").resolve()
+
+    manager = KernelManager(kernel_name="databricks-serverless-ssh")
+    manager.start_kernel(cwd=str(project.root), env=launch_env)
+    client = manager.client()
+    try:
+        client.start_channels()
+        client.wait_for_ready(timeout=15)
+        request = client.execute("raise AssertionError('must not dispatch')")
+        messages = _cell_iopub(client, request)
+        assert attempted.is_file()
+        assert messages[2]["msg_type"] == "display_data"
+        assert [event["sent"] for event in project.events() if "sent" in event] == [
+            "sync"
+        ]
+        try:
+            reply = _shell_reply(client, request, "execute_reply", time.monotonic() + 5)
+        except Empty:
+            pytest.fail("Missing execute_reply after injected clear_output failure")
+        detail = "Serverless SSH sync readback failed before cell dispatch"
+        assert reply["content"]["status"] == "error"
+        assert reply["content"]["ename"] == "PoCError"
+        assert reply["content"]["evalue"] == detail
+        assert reply["content"]["traceback"] == [detail]
+        errors = [msg["content"] for msg in messages if msg["msg_type"] == "error"]
+        assert errors == [
+            {"ename": "PoCError", "evalue": detail, "traceback": [detail]}
+        ]
+    finally:
+        try:
+            manager.shutdown_kernel(now=True)
+        finally:
+            client.stop_channels()
 
 
 @pytest.mark.parametrize("debug", [False, True], ids=["default", "debug"])

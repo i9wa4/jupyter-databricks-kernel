@@ -617,6 +617,7 @@ class DatabricksKernel(Kernel):
         stage = ""
         updates = 0
         finished = False
+        preserve_sync_error = False
 
         def tick() -> None:
             nonlocal timer, updates
@@ -649,7 +650,10 @@ class DatabricksKernel(Kernel):
         except Exception as error:
             message = str(error)
             traceback_lines = []
-            if message == "Serverless SSH sync readback failed before cell dispatch":
+            preserve_sync_error = (
+                message == "Serverless SSH sync readback failed before cell dispatch"
+            )
+            if preserve_sync_error:
                 # nbclient renders traceback lines for failed notebook execution.
                 traceback_lines = [message]
             result = {
@@ -665,7 +669,14 @@ class DatabricksKernel(Kernel):
                 timer.cancel()
             if updates:
                 # Only the progress display has been sent so far for this cell.
-                self.send_response(self.iopub_socket, "clear_output", {"wait": False})
+                try:
+                    self.send_response(
+                        self.iopub_socket, "clear_output", {"wait": False}
+                    )
+                except Exception:
+                    if not preserve_sync_error:
+                        raise
+                    logger.debug("Could not clear Serverless SSH sync progress")
         if not silent:
             self._show_python_311_notice()
             for name in ("stdout", "stderr"):
