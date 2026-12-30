@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import logging
 import os
 import shlex
 import signal
@@ -31,6 +32,8 @@ from .serverless_profile import (
     load_binding,
 )
 from .sync import FileSync
+
+logger = logging.getLogger(__name__)
 
 BACKEND_ENV = "JUPYTER_DATABRICKS_KERNEL_BACKEND"
 SERVERLESS_SSH = "serverless-ssh"
@@ -211,6 +214,7 @@ class ServerlessSSHExecutor:
         return False
 
     async def _start(self, admission: _Admission) -> None:
+        logger.debug("Serverless SSH startup started")
         binding = load_binding()
         launch = CLILaunch(binding.profile, expected_host=binding.host)
         self._launch = launch
@@ -233,11 +237,13 @@ class ServerlessSSHExecutor:
             await asyncio.shield(self._ssh_spawn)
             if self._closed:
                 raise EOFError("Serverless SSH startup interrupted")
+            logger.debug("Serverless SSH subprocess started")
             response = await self._receive(0)
             if response.get("kind") != "ready":
                 raise PoCError(
                     "Serverless SSH worker failed its interpreter or Spark setup"
                 )
+            logger.debug("Serverless SSH worker ready")
 
     async def _spawn_ssh(
         self, admission: _Admission, launch: CLILaunch, command: list[str]
@@ -430,10 +436,13 @@ class ServerlessSSHExecutor:
             await self._start(admission)
         if admission.on_progress is not None:
             admission.on_progress("Synchronizing files")
+        logger.debug("Serverless SSH file synchronization started")
         await self._synchronize(admission, snapshot)
+        logger.debug("Serverless SSH file synchronization completed")
 
         if admission.on_progress is not None:
             admission.on_progress("Executing cell")
+        logger.debug("Serverless SSH cell request started")
         result = await self._request(
             admission,
             "execute",
@@ -441,6 +450,7 @@ class ServerlessSSHExecutor:
             code=code,
             include_table=admission.include_table,
         )
+        logger.debug("Serverless SSH cell reply received")
         if result.get("kind") == "not_dispatched":
             raise PoCError(
                 "Serverless SSH could not restore the project before cell dispatch"
