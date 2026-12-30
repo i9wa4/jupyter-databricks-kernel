@@ -69,6 +69,8 @@ data outside it. The [local-first example](../examples/README.md#local-first)
 provides a notebook and a nested module you can copy and edit. The nearest
 `pyproject.toml` determines the sync root. Keep output outside that root.
 [File sync configuration](#6-file-sync-configuration)
+·
+[Databricks resources used by each backend](#8-databricks-resources-used-by-each-backend)
 
 Run the notebook with an explicit kernelspec and a fresh output path. From
 the example's project directory:
@@ -229,3 +231,69 @@ editor verification.
 The project supports Python 3.11 or later. Python 3.11 issues a deprecation
 notice on startup, with removal planned for v2.0. Use Python 3.12 or later
 to avoid the notice.
+
+## 8. Databricks resources used by each backend
+
+The comparison covers kernel v1.9.1 and the documented Databricks CLI
+v1.30.0 baseline. Code run in a cell can make additional changes with the
+permissions available to that cell.
+
+| Resource                         | Classic                                                                                                                                                                                                                                                                                             | Serverless SSH                                                                                                                                                                                                                                                                                                                                                                             |
+| -------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Workspace Files                  | The kernel sends project archives through Command Execution and extracts them on the driver.                                                                                                                                                                                                        | The kernel sends the full project snapshot over SSH on initial sync, after a change, or when the worker checks an unchanged snapshot and requests the files again. The CLI separately uploads or reuses versioned tunnel software in Workspace Files. A new tunnel server also uses a bootstrap notebook and session metadata in the signed-in user's workspace folder.                    |
+| Compute and Jobs                 | Uses the configured all-purpose cluster and requests a start if it is terminated. The configured identity needs permission to attach and to start it when needed. The cluster follows its own termination settings after kernel shutdown.                                                           | The first execution starts the SSH connection. With workspace port forwarding enabled, the CLI can reuse a compatible server under the connection name or submit a one-time serverless Jobs run. The CLI uses the bound workspace OAuth profile. The worker checks that the bootstrap credential belongs to the same workspace principal, then uses it to open a serverless Spark session. |
+| Secret scope and keys            | The Classic kernel path uses the configured workspace credentials for Command Execution.                                                                                                                                                                                                            | The CLI creates or reuses the `<workspace-user>-<session-id>-ssh-tunnel-keys` scope and retrieves or creates SSH client keys. The session ID is the connection name. On reuse, the CLI checks for a Databricks-backed scope with a single `MANAGE` entry for the current user. Tunnel software, bootstrap artifacts, scope and keys can remain after shutdown.                             |
+| Driver files and execution state | The kernel creates a Command Execution context. It attempts to remove the staging archive and destroy its contexts on full shutdown. Classic's restart handler leaves the main context alive. The extracted project can remain on the driver and a later sync can replace its extraction directory. | The worker holds the project in a temporary directory. On normal teardown it attempts to stop Spark and remove the directory. Provider cleanup after an abrupt disconnect and terminal status of the underlying Jobs run remain unverified.                                                                                                                                                |
+
+[Classic execution](https://github.com/i9wa4/jupyter-databricks-kernel/blob/v1.9.1/src/jupyter_databricks_kernel/executor.py)
+·
+[Classic sync](https://github.com/i9wa4/jupyter-databricks-kernel/blob/v1.9.1/src/jupyter_databricks_kernel/sync.py)
+·
+[Serverless transfer](https://github.com/i9wa4/jupyter-databricks-kernel/blob/v1.9.1/src/jupyter_databricks_kernel/serverless_ssh.py#L429-L481)
+·
+[Serverless worker](https://github.com/i9wa4/jupyter-databricks-kernel/blob/v1.9.1/src/jupyter_databricks_kernel/_serverless_worker.py)
+·
+[Classic shutdown](https://github.com/i9wa4/jupyter-databricks-kernel/blob/v1.9.1/src/jupyter_databricks_kernel/kernel.py#L824-L861)
+·
+[Classic compute permissions](https://docs.databricks.com/aws/en/compute/clusters-manage#compute-permissions)
+·
+[CLI upload](https://github.com/databricks/cli/blob/e4493e0c281da5ee01cdcd8f8f4d0676bae41a99/experimental/ssh/internal/client/releases.go#L39-L62)
+·
+[CLI release reuse and upload](https://github.com/databricks/cli/blob/e4493e0c281da5ee01cdcd8f8f4d0676bae41a99/experimental/ssh/internal/client/releases.go#L152-L188)
+·
+[CLI workspace paths and metadata](https://github.com/databricks/cli/blob/e4493e0c281da5ee01cdcd8f8f4d0676bae41a99/experimental/ssh/internal/workspace/workspace.go#L32-L114)
+·
+[CLI job submission](https://github.com/databricks/cli/blob/e4493e0c281da5ee01cdcd8f8f4d0676bae41a99/experimental/ssh/internal/client/client.go#L915-L962)
+·
+[CLI server reuse](https://github.com/databricks/cli/blob/e4493e0c281da5ee01cdcd8f8f4d0676bae41a99/experimental/ssh/internal/client/client.go#L1463-L1487)
+·
+[CLI secret-scope permissions](https://github.com/databricks/cli/blob/e4493e0c281da5ee01cdcd8f8f4d0676bae41a99/experimental/ssh/internal/keys/secrets.go#L22-L95)
+·
+[CLI bootstrap credential](https://github.com/databricks/cli/blob/e4493e0c281da5ee01cdcd8f8f4d0676bae41a99/experimental/ssh/internal/client/ssh-server-bootstrap.py)
+
+The CLI uses the Workspace Files import endpoint to upload missing tunnel
+software. Its PyPI fallback fetches the CLI release when the GitHub download
+fails. Project file retransmission stays on the SSH worker channel.
+[Workspace Files client](https://github.com/databricks/cli/blob/e4493e0c281da5ee01cdcd8f8f4d0676bae41a99/libs/filer/workspace_files_client.go#L160-L188)
+·
+[CLI release download](https://github.com/databricks/cli/blob/e4493e0c281da5ee01cdcd8f8f4d0676bae41a99/experimental/ssh/internal/client/releases.go#L39-L62)
+
+Classic cluster usage and Serverless Jobs or Spark usage can incur charges.
+The kernel requests a one-hour server timeout and a 30-second delay after
+the last SSH client disconnects. Budget alerts report estimated spend, and
+quotas limit their documented resources. Jobs termination and aggregate
+spend require separate evidence. Usage records can arrive later or be
+corrected. Both v1.7.2 `jupyter execute` commands exited 0. The Classic run
+recorded one matching context-destroy acknowledgement, with total context
+coverage unverified. The Serverless SSH run recorded local cleanup, with
+bootstrap Jobs termination and billable usage unverified.
+[Kernel SSH options](https://github.com/i9wa4/jupyter-databricks-kernel/blob/v1.9.1/src/jupyter_databricks_kernel/serverless_ssh.py)
+·
+[Databricks budgets](https://docs.databricks.com/aws/en/admin/account-settings/budgets)
+·
+[Serverless quotas](https://docs.databricks.com/aws/en/admin/account-settings/serverless-quotas)
+·
+[CLI timers](https://github.com/databricks/cli/blob/e4493e0c281da5ee01cdcd8f8f4d0676bae41a99/experimental/ssh/README.md)
+·
+[Usage records](https://docs.databricks.com/aws/en/admin/system-tables/billing)
+· [Verification history](verification-history.md)
