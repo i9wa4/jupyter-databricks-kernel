@@ -1824,16 +1824,18 @@ def test_transport_deadlines(
     phase: str,
     error: type[Exception],
     sends: list[str],
+    caplog: pytest.LogCaptureFixture,
 ) -> None:
     project.env["TEST_STALL_TRANSPORT"] = phase
     (project.root / "payload.txt").write_text("x" * 512_000)
     transport = _transport(project, monkeypatch)
-    monkeypatch.setattr(
-        serverless_ssh, "START_TIMEOUT", 0.25 if phase == "startup" else 3
-    )
+    monkeypatch.setattr(serverless_ssh, "START_TIMEOUT", 2 if phase == "startup" else 3)
     monkeypatch.setattr(serverless_ssh, "SYNC_TIMEOUT", 0.35)
     monkeypatch.setattr(serverless_ssh, "CELL_TIMEOUT", 0.35)
     monkeypatch.setattr(serverless_ssh, "CLOSE_TIMEOUT", 0.25)
+
+    if phase == "startup":
+        caplog.set_level("DEBUG", logger=serverless_ssh.__name__)
 
     async def run() -> None:
         try:
@@ -1844,6 +1846,18 @@ def test_transport_deadlines(
 
     asyncio.run(run())
     assert [event["sent"] for event in project.events() if "sent" in event] == sends
+
+    if phase == "startup":
+        assert len([event for event in project.events() if "cli" in event]) == 1
+        assert not any("worker" in event for event in project.events())
+        assert [
+            record.getMessage()
+            for record in caplog.records
+            if record.name == serverless_ssh.__name__
+        ] == [
+            "Serverless SSH startup started",
+            "Serverless SSH subprocess started",
+        ]
 
 
 def test_distinct_snapshots_are_serial_across_loops(
