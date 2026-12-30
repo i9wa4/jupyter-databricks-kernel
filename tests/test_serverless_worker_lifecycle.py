@@ -63,3 +63,42 @@ def test_serve_stops_owned_spark_and_removes_project(
     assert len(projects) == 1
     assert projects[0].name == "project" and not projects[0].parent.exists()
     owned.stop.assert_called_once_with()
+
+
+def test_serve_reports_spark_acquisition_failure_without_reading(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    read = Mock()
+
+    def requests():
+        read()
+        yield b'{"kind":"execute","id":1}\n'
+
+    writer = Mock(spec=io.BytesIO)
+    projects: list[Path] = []
+
+    def fail_spark(host: str, principal_id: str) -> None:
+        assert (host, principal_id) == ("https://example.test", "fixture-principal")
+        projects.append(Path.cwd())
+        raise RuntimeError("fake Spark acquisition failed")
+
+    with monkeypatch.context() as state:
+        state.chdir(tmp_path)
+        state.setattr(sys, "path", sys.path.copy())
+        state.setattr(worker, "_spark", fail_spark)
+        worker._serve(
+            requests(),
+            writer,
+            -1,
+            "fixture:",
+            "https://example.test",
+            "fixture-principal",
+        )
+
+    writer.write.assert_called_once_with(
+        b'fixture:{"kind": "startup_error", "id": 0}\n'
+    )
+    writer.flush.assert_called_once_with()
+    read.assert_not_called()
+    assert len(projects) == 1
+    assert projects[0].name == "project" and not projects[0].parent.exists()
