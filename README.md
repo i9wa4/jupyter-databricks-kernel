@@ -72,6 +72,9 @@ before running the notebook.
 See [sync settings](docs/choose-a-workflow.md#6-file-sync-configuration)
 for execution limits and configuration.
 
+The [v1.7.2 workspace checks](docs/verification-history.md) exercised both
+backends, with the cloud provider unverified in the retained run receipts.
+
 ## 2. Documentation
 
 - [Documentation index](docs/index.md)
