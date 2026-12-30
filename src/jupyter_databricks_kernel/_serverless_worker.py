@@ -441,8 +441,10 @@ def _serve(
             send("startup_error", 0)
             return
         namespace = {"__name__": "__main__", "spark": spark}
-        send("ready", 0)
+        ready_published = False
         try:
+            send("ready", 0)
+            ready_published = True
             for line in reader:
                 request = json.loads(line)
                 request_id = request["id"]
@@ -486,7 +488,12 @@ def _serve(
                 else:
                     return
         finally:
-            spark.stop()
+            try:
+                spark.stop()
+            except Exception:
+                if ready_published:
+                    raise
+                # Preserve the readiness error that triggered cleanup.
 
 
 if __name__ == "__main__":
