@@ -696,6 +696,8 @@ class DatabricksKernel(Kernel):
             }
         if not silent and "value" in result:
             data = {"text/plain": result["value"]}
+            if (image := result.get("image_png")) is not None:
+                data["image/png"] = image
             if (table := result.get("table")) is not None:
                 if (rendered := self._render_table_preview(table)) is not None:
                     data["text/html"] = rendered

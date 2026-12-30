@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import ast
 import base64
+import binascii
 import hashlib
 import importlib
 import importlib.util
@@ -237,8 +238,59 @@ def _dataframe_preview(value: Any) -> TablePreview | None:
         return None
 
 
+_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+_PNG_MAX_BYTES = 256 * 1024
+_PNG_MAX_DIMENSION = 2048
+
+
+def _valid_png_header(data: bytes) -> bool:
+    if not 33 <= len(data) <= _PNG_MAX_BYTES:
+        return False
+    if not data.startswith(_PNG_SIGNATURE + b"\x00\x00\x00\rIHDR"):
+        return False
+    width = int.from_bytes(data[16:20], "big")
+    height = int.from_bytes(data[20:24], "big")
+    return 1 <= width <= _PNG_MAX_DIMENSION and 1 <= height <= _PNG_MAX_DIMENSION
+
+
+def is_png_preview(value: object) -> bool:
+    """Check the bounded wire representation and PNG header."""
+    if type(value) is not str or len(value) > 4 * ((_PNG_MAX_BYTES + 2) // 3):
+        return False
+    try:
+        return _valid_png_header(base64.b64decode(value, validate=True))
+    except (ValueError, binascii.Error):
+        return False
+
+
+def _png_preview(value: object) -> str | None:
+    try:
+        module = sys.modules.get("IPython.core.display")
+        if module is None or type(value) is not vars(module).get("Image"):
+            return None
+        fields = vars(value)
+        data = fields.get("data")
+        image_format = fields.get("format")
+        if (
+            fields.get("embed") is not True
+            or type(image_format) is not str
+            or image_format != "png"
+            or fields.get("filename") is not None
+            or fields.get("url") is not None
+            or type(data) is not bytes
+            or not _valid_png_header(data)
+        ):
+            return None
+        return base64.b64encode(data).decode("ascii")
+    except Exception:
+        return None
+
+
 def _encode_frame(marker: str, payload: dict[str, Any]) -> bytes:
     frame = (marker + json.dumps(payload, ensure_ascii=True) + "\n").encode()
+    if len(frame) > FRAME_LIMIT and "image_png" in payload:
+        payload = {key: value for key, value in payload.items() if key != "image_png"}
+        frame = (marker + json.dumps(payload, ensure_ascii=True) + "\n").encode()
     if len(frame) > FRAME_LIMIT and "table" in payload:
         payload = {key: value for key, value in payload.items() if key != "table"}
         frame = (marker + json.dumps(payload, ensure_ascii=True) + "\n").encode()
@@ -297,11 +349,12 @@ def _execute_cell(
             if value is not None:
                 plain = _bounded_text(repr(value))
                 table = _dataframe_preview(value) if include_table else None
-                return (
-                    {"value": plain, "table": table}
-                    if table is not None
-                    else {"value": plain}
-                )
+                reply: dict[str, Any] = {"value": plain}
+                if table is not None:
+                    reply["table"] = table
+                elif include_table and (image := _png_preview(value)) is not None:
+                    reply["image_png"] = image
+                return reply
     except (Exception, SystemExit, KeyboardInterrupt) as error:
         return {
             "error": {
