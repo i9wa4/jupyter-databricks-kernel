@@ -617,7 +617,7 @@ class DatabricksKernel(Kernel):
         stage = ""
         updates = 0
         finished = False
-        preserve_sync_error = False
+        result: dict[str, Any] = {}
 
         def tick() -> None:
             nonlocal timer, updates
@@ -674,9 +674,9 @@ class DatabricksKernel(Kernel):
                         self.iopub_socket, "clear_output", {"wait": False}
                     )
                 except Exception:
-                    if not preserve_sync_error:
+                    if "error" not in result:
                         raise
-                    logger.debug("Could not clear Serverless SSH sync progress")
+                    logger.debug("Could not clear Serverless SSH progress")
         if not silent:
             self._show_python_311_notice()
             for name in ("stdout", "stderr"):
