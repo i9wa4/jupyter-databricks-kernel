@@ -232,6 +232,13 @@ The project supports Python 3.11 or later. Python 3.11 issues a deprecation
 notice on startup, with removal planned for v2.0. Use Python 3.12 or later
 to avoid the notice.
 
+To release an interactive kernel, use your Jupyter front end's **Shut Down
+Kernel** command. An automated client connected directly to a kernel can send a
+[shutdown request](https://jupyter-client.readthedocs.io/en/stable/messaging.html#kernel-shutdown)
+with `restart: false` on the control channel. Wait for the matching
+`shutdown_reply` before calling `stop_channels()`. This requests local kernel
+shutdown immediately. Databricks resource cleanup follows its own lifecycle.
+
 ## 8. Databricks resources used by each backend
 
 The comparison covers kernel v1.9.1 and the documented Databricks CLI
