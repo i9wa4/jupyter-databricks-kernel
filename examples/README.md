@@ -362,3 +362,8 @@ two cells of each invocation.
 The [verification history](../docs/verification-history.md) records the
 historical v1.7.2 workspace runs and separate local synthetic evidence.
 This portable example still needs its own workspace verification.
+
+## 5. papermill
+
+Use the [Papermill classifier example](./papermill/README.md) to compare
+thresholds on fixed inputs and save the executed notebooks locally.
