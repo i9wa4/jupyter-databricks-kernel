@@ -1871,6 +1871,10 @@ def test_debug_logs_distinguish_worker_readiness_and_cell_phases(
         "execute",
     ]
     assert len([event for event in project.events() if "worker" in event]) == 1
+    capture = [
+        "Serverless SSH local snapshot capture started",
+        "Serverless SSH local snapshot capture completed",
+    ]
     steady_state = [
         "Serverless SSH file synchronization started",
         "Serverless SSH file synchronization completed",
@@ -1882,10 +1886,12 @@ def test_debug_logs_distinguish_worker_readiness_and_cell_phases(
         for record in caplog.records
         if record.name == serverless_ssh.__name__
     ] == [
+        *capture,
         "Serverless SSH startup started",
         "Serverless SSH subprocess started",
         "Serverless SSH worker ready",
         *steady_state,
+        *capture,
         *steady_state,
     ]
 
@@ -1962,6 +1968,8 @@ def test_transport_deadlines(
             for record in caplog.records
             if record.name == serverless_ssh.__name__
         ] == [
+            "Serverless SSH local snapshot capture started",
+            "Serverless SSH local snapshot capture completed",
             "Serverless SSH startup started",
             "Serverless SSH subprocess started",
         ]
