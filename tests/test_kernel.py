@@ -32,6 +32,40 @@ def mock_kernel() -> DatabricksKernel:
         return kernel
 
 
+def test_serverless_missing_binding_survives_failed_progress_clear(
+    mock_kernel: DatabricksKernel,
+) -> None:
+    from jupyter_databricks_kernel.serverless_poc import PoCError
+
+    diagnostic = (
+        "Run python -m jupyter_databricks_kernel.install --serverless-ssh "
+        "--profile NAME to configure the Serverless SSH kernel"
+    )
+    mock_kernel._python_311_notice = None
+    mock_kernel._serverless = MagicMock()
+
+    async def execute(_code, *, on_progress, include_table):
+        assert include_table
+        on_progress("Connecting to Serverless")
+        raise PoCError(diagnostic)
+
+    def publish(_socket, kind, content):
+        if kind == "clear_output":
+            raise RuntimeError("progress clear failed")
+
+    mock_kernel._serverless.execute = execute
+    mock_kernel.send_response.side_effect = publish
+
+    reply = asyncio.run(mock_kernel.do_execute("print(42)", silent=False))
+
+    error = {"ename": "PoCError", "evalue": diagnostic, "traceback": []}
+    assert reply == {"status": "error", "execution_count": 1, **error}
+    messages = [call.args[1:] for call in mock_kernel.send_response.call_args_list]
+    assert [kind for kind, _ in messages] == ["display_data", "clear_output", "error"]
+    assert "Connecting to Serverless" in messages[0][1]["data"]["text/plain"]
+    assert messages[1:] == [("clear_output", {"wait": False}), ("error", error)]
+
+
 class TestSessionIdManagement:
     """Tests for session ID management."""
 
