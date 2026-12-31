@@ -21,7 +21,7 @@ from functools import partial
 from pathlib import Path
 from typing import Any
 
-from ._serverless_worker import FRAME_LIMIT, is_table_preview
+from ._serverless_worker import FRAME_LIMIT, is_png_preview, is_table_preview
 from .config import Config
 from .serverless_poc import PoCError, Snapshot, UnknownExecution
 from .serverless_profile import (
@@ -301,6 +301,10 @@ class ServerlessSSHExecutor:
                     if response.get("kind") != "not_dispatched":
                         if payload.get("include_table") is not True:
                             response.pop("table", None)
+                        if payload.get(
+                            "include_table"
+                        ) is not True or not is_png_preview(response.get("image_png")):
+                            response.pop("image_png", None)
                         _validate_result(response)
                     self._unknown = False
                     admission.finished = True

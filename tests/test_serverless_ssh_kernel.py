@@ -23,6 +23,7 @@ from jupyter_databricks_kernel._serverless_worker import (
     FRAME_LIMIT,
     TABLE_JSON_BYTES,
     _encode_frame,
+    is_png_preview,
     is_table_preview,
 )
 from jupyter_databricks_kernel.config import Config, SyncConfig
@@ -677,6 +678,112 @@ def test_serverless_optional_table_through_installed_kernel(project: Project) ->
     finally:
         manager.shutdown_kernel(now=False)
         client.stop_channels()
+
+
+def _one_pixel_png() -> bytes:
+    import struct
+    import zlib
+
+    def chunk(kind: bytes, data: bytes) -> bytes:
+        return (
+            struct.pack(">I", len(data))
+            + kind
+            + data
+            + struct.pack(">I", zlib.crc32(kind + data))
+        )
+
+    return (
+        b"\x89PNG\r\n\x1a\n"
+        + chunk(b"IHDR", struct.pack(">IIBBBBB", 1, 1, 8, 2, 0, 0, 0))
+        + chunk(b"IDAT", zlib.compress(b"\x00\x12\x34\x56"))
+        + chunk(b"IEND", b"")
+    )
+
+
+def test_serverless_image_with_mutated_format_preserves_plain() -> None:
+    from jupyter_databricks_kernel._serverless_worker import _execute_cell
+
+    image_module = pytest.importorskip("IPython.core.display")
+    image = image_module.Image(data=_one_pixel_png(), format="png")
+    calls = []
+
+    class InvalidFormat:
+        def __eq__(self, other: object) -> bool:
+            calls.append(other)
+            return True
+
+    vars(image)["format"] = InvalidFormat()
+    assert _execute_cell("image", {"image": image}, include_table=True) == {
+        "value": repr(image)
+    }
+    assert calls == []
+
+
+def test_stock_jupyter_saves_serverless_png(project: Project) -> None:
+    import base64
+    import hashlib
+    import subprocess
+    import sys
+    from importlib import metadata
+
+    image_module = pytest.importorskip("IPython.core.display")
+    png = _one_pixel_png()
+    expected = repr(image_module.Image(data=png, format="png"))
+    source = (
+        "import IPython\n"
+        f"assert IPython.__version__ == {metadata.version('ipython')!r}\n"
+        "from IPython.display import Image\n"
+        f"Image(data={png!r}, format='png')"
+    )
+    sentinel = project.root / "pyproject.toml"
+    if not sentinel.exists():
+        example = (
+            Path(__file__).resolve().parents[1] / "examples/local-first/pyproject.toml"
+        )
+        sentinel.write_bytes(example.read_bytes())
+    with pytest.MonkeyPatch.context() as paths:
+        paths.chdir(project.root)
+        assert Config._find_pyproject_toml() == sentinel
+    original = project.root / "inline-png.ipynb"
+    output = project.root.parent / "inline-png.saved.ipynb"
+    assert not output.exists() and not output.is_relative_to(project.root)
+    notebook = nbformat.v4.new_notebook(cells=[nbformat.v4.new_code_cell(source)])
+    nbformat.write(notebook, original)
+    before = hashlib.sha256(original.read_bytes()).hexdigest()
+    jupyter = Path(sys.executable).with_name("jupyter")
+    result = subprocess.run(  # noqa: S603
+        [
+            str(jupyter),
+            "execute",
+            str(original),
+            "--kernel_name=databricks-serverless-ssh",
+            f"--output={output}",
+        ],
+        cwd=project.root,
+        env=project.env,
+        timeout=75,
+        check=False,
+    )
+    assert result.returncode == 0 and output.is_file()
+    assert hashlib.sha256(original.read_bytes()).hexdigest() == before
+    saved = nbformat.read(output, as_version=4)
+    assert len(saved.cells) == 1
+    results = [o for o in saved.cells[0].outputs if o.output_type == "execute_result"]
+    assert len(results) == 1
+    assert all(o.output_type != "error" for o in saved.cells[0].outputs)
+    data = results[0].data
+    assert set(data) == {"text/plain", "image/png"}
+    assert data["text/plain"] == expected
+    assert base64.b64decode(data["image/png"], validate=True) == png
+    print("stock jupyter execute exit", result.returncode, jupyter)
+    print("unchanged input SHA-256", before)
+    print("saved", output, "SHA-256", hashlib.sha256(output.read_bytes()).hexdigest())
+    print("PNG SHA-256", hashlib.sha256(png).hexdigest())
+
+
+@pytest.mark.parametrize("value", [None, "", "not base64!", "A" * (350 * 1024)])
+def test_serverless_invalid_optional_png(value: object) -> None:
+    assert not is_png_preview(value)
 
 
 def test_serverless_optional_table_encoded_limits() -> None:
