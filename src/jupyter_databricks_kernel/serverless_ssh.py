@@ -425,9 +425,11 @@ class ServerlessSSHExecutor:
 
     async def _exchange(self, admission: _Admission, code: str) -> dict[str, Any]:
         private_paths = (binding_path().parent, cli_config_path())
+        logger.debug("Serverless SSH local snapshot capture started")
         snapshot = await asyncio.to_thread(
             Snapshot.capture, self._selector, excluded_paths=private_paths
         )
+        logger.debug("Serverless SSH local snapshot capture completed")
         with self._lifecycle:
             if admission.interrupted:
                 raise PoCError("Serverless SSH cell interrupted before dispatch")
