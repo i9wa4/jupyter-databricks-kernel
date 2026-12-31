@@ -312,3 +312,53 @@ still needs a real v1.7.0 run with its `pyproject.toml`. End-to-end installation
 as written, a real in-place edit and rerun, reload in the same running session,
 remote shutdown and job cleanup, editor UI, saved rich output and the Classic
 route remain unverified for this example.
+
+## 4. Run the local-first example with either backend
+
+Use an authorized, configured kernelspec with project sync. Each fresh Classic
+Command Execution Python context must already expose a usable `spark`. The
+notebook uses that session without creating one.
+
+Create a fresh project per backend using
+[§3.2 step 1](#32-run-the-notebook-from-the-standard-jupyter-cli). Change only
+the notebook copy source to
+[examples/local-first-portable/analysis.ipynb](local-first-portable/analysis.ipynb).
+Use the original `pyproject.toml` and `src/` from `examples/local-first` and
+keep the output directory beside the copied project.
+
+From the copied project, select one kernel:
+
+```bash
+kernel=databricks-serverless-ssh
+# For a Classic project, set kernel=databricks instead.
+output=../outputs/executed
+[ ! -e "$output.ipynb" ] && [ ! -L "$output.ipynb" ] || exit 1
+jupyter execute analysis.ipynb \
+  --kernel_name="$kernel" --timeout=600 --startup_timeout=60 \
+  --output="$output" || exit 1
+test -f "$output.ipynb" || exit 1
+```
+
+Open `../outputs/executed.ipynb` and check `imported_value=42` and
+`retained_value=42` before editing. Then change only the copied module and
+save to a new file:
+
+```bash
+printf 'VALUE = 43\n' > src/candidate/inputs/transform.py || exit 1
+output=../outputs/executed-43
+[ ! -e "$output.ipynb" ] && [ ! -L "$output.ipynb" ] || exit 1
+jupyter execute analysis.ipynb \
+  --kernel_name="$kernel" --timeout=600 --startup_timeout=60 \
+  --output="$output" || exit 1
+test -f "$output.ipynb" || exit 1
+```
+
+Open `../outputs/executed-43.ipynb` and check both values are 43. Both
+outputs should show `values_origin=src/candidate/inputs/transform.py`,
+`worker_reused=true`, `spark_rows=5`, and `spark_sum=15`. The notebook
+checks the process ID and resolved Python executable internally across the
+two cells of each invocation.
+
+The [verification history](../docs/verification-history.md) records the
+historical v1.7.2 workspace runs and separate local synthetic evidence.
+This portable example still needs its own workspace verification.
