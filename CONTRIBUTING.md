@@ -34,12 +34,14 @@ uv run pytest
 
 ### 1.4. Available commands
 
-| Command              | Description       |
-| -------------------- | ----------------- |
-| `uv sync`            | Sync dependencies |
-| `uv run pytest`      | Run tests         |
-| `uv run mypy src`    | Type check        |
-| `uv run jupyter-lab` | Start JupyterLab  |
+| Command                  | Description       |
+| ------------------------ | ----------------- |
+| `uv sync`                | Sync dependencies |
+| `uv run pytest`          | Run tests         |
+| `uv run mypy src`        | Type check        |
+| `uv run jupyter execute` | Run notebooks     |
+
+Start JupyterLab on demand with `uv run --with jupyterlab jupyter-lab`.
 
 ### 1.5. Dependency freshness policy
 
@@ -56,9 +58,8 @@ Review major, minor and patch updates together in the root uv group. Security
 updates use a separate group. Review each PR before merging or scheduling
 auto-merge.
 
-Example dependencies use the root `examples` group and share the root
-lock and freshness policy. Run `uv sync --locked --group examples` from
-the repository root to install the example tools. Comment-only
+Run `uv sync --locked` from the repository root. The default development
+group includes NBClient for `jupyter execute`. Comment-only
 `pyproject.toml` files mark the project roots in `examples/local-first`
 and `examples/table-exporter`.
 
@@ -123,7 +124,7 @@ uv run mypy src/
 uv run pytest
 
 # Run with coverage
-uv run pytest --cov=jupyter_databricks_kernel
+uv run --with pytest-cov pytest --cov=jupyter_databricks_kernel
 
 # Run specific test file
 uv run pytest tests/test_config.py -v

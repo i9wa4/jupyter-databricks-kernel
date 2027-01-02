@@ -30,15 +30,11 @@ dependencies = [
 
 [dependency-groups]
 dev = [
-    "jupyterlab>=4.0.0",
     "mypy>=1.0.0",
-    "papermill>=2.7.0",
-    "pytest-cov>=4.0.0",
+    "nbclient>=0.10.4",
     "pytest>=7.0.0",
     "ruff>=0.14.0",
-    "ty>=0.0.32",
 ]
-examples = ["nbclient>=0.10.4"]
 
 [tool.uv]
 exclude-newer = "3 days"
