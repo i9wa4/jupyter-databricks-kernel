@@ -34,12 +34,12 @@ uv run pytest
 
 ### 1.4. Available commands
 
-| Command                   | Description       |
-| ------------------------- | ----------------- |
-| `uv sync`                 | Sync dependencies |
-| `uv run pytest`           | Run tests         |
-| `uv run mypy src`         | Type check        |
-| `uv run jupyter execute`  | Run notebooks     |
+| Command                  | Description       |
+| ------------------------ | ----------------- |
+| `uv sync`                | Sync dependencies |
+| `uv run pytest`          | Run tests         |
+| `uv run mypy src`        | Type check        |
+| `uv run jupyter execute` | Run notebooks     |
 
 Start JupyterLab on demand with `uv run --with jupyterlab jupyter-lab`.
 
